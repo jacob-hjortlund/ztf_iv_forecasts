@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from lightcurvelynx.simulate import simulate_lightcurves
-from ztf_iv_forecasts.model import SN_CLASSES, build_setup
+from ztf_iv_forecasts.model import SN_CLASSES, Z_MAX_DEFAULT, Z_MIN, build_setup
 
 KEYS = ["source_z.redshift", "explosion.t0", "sky.ra", "sky.dec", "mw_ebv.ebv", "lens_z.lens_redshift",
         "sigma.sigma_vd", "axis_ratio.q", "shear.gamma", "einstein_radius.Rein", "system.area",
@@ -17,6 +17,14 @@ def test_classes_and_settings():
                               "n_nights": 900, "rest_window": (-25.0, 110.0)}
     with pytest.raises(ValueError):
         build_setup("Ibn")
+
+
+def test_z_max_is_bounded_by_the_redshift_range_the_survey_is_built_for():
+    for z_max in (0.0, Z_MIN, Z_MAX_DEFAULT + 0.01, float("nan")):
+        with pytest.raises(ValueError, match="z_max"):
+            build_setup("Ia", z_max=z_max)
+    assert build_setup("Ia", z_max=Z_MAX_DEFAULT).settings["z_max"] == Z_MAX_DEFAULT
+    assert build_setup("Ia", z_max=Z_MIN + 0.01).settings["z_max"] == Z_MIN + 0.01
 
 
 @pytest.mark.slow

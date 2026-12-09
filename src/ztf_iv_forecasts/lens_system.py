@@ -11,7 +11,7 @@ import caustics
 import numpy as np
 from lightcurvelynx.base_models import FunctionNode, ParameterizedNode
 from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
-from lightcurvelynx.models.caustics_lens_system import CausticsStrongLensSystem
+from lightcurvelynx.models.caustics_lens_system import CausticsStrongLensSystem, _check_mu_bounds, _describe_system
 
 from ztf_iv_forecasts.cosmology import caustics_cosmology
 from ztf_iv_forecasts.lens_population import (
@@ -40,11 +40,18 @@ _PER_IMAGE_OUTPUTS = (
 class FlaggedCausticsStrongLensSystem(CausticsStrongLensSystem):
     """A ``CausticsStrongLensSystem`` that flags a system the solver cannot solve.
 
-    A ``RuntimeError`` from one system (the mesh did not close, no strong-lensing region,
-    too few or too many images, ...) no longer aborts the batch: that system gets
-    ``failed = True``, ``num_images = 0``, ``n_draws = 0``, zero magnifications and NaN
-    for every other output, and the error is logged at WARNING level with the system's
-    index. A ``ValueError`` still propagates, since it marks a bad input.
+    An exception of any type from the solve of one system (the parent raises ``RuntimeError``
+    when the mesh does not close, there is no strong-lensing region, or there are too few or
+    too many images; caustics itself can raise ``ValueError`` and others) no longer aborts the
+    batch: that system gets ``failed = True``, ``num_images = 0``, ``n_draws = 0``, zero
+    magnifications and NaN for every other output, and the exception's type and message are
+    logged at WARNING level with the system's index. A run is deterministic, so an uncaught
+    exception would stop a resubmitted run at the same system every time.
+
+    A bad input to the node still raises ``ValueError``: the parent's own checks (the lens at or
+    behind the source, ``z_l >= z_s``, or an invalid pair of ``mu_min`` and ``mu_max``) are made
+    here before the solve, since the parent raises the same type for them as caustics may raise
+    from inside the solve.
     Each system's random seed is drawn before any system is solved, so a failure leaves
     the other systems' draws unchanged.
     """
@@ -52,14 +59,34 @@ class FlaggedCausticsStrongLensSystem(CausticsStrongLensSystem):
     OUTPUTS = CausticsStrongLensSystem.OUTPUTS + ("failed",)
 
     def _solve_system(self, lens, values, rng, device, system_index):
-        """Solve one system as the parent does; log a ``RuntimeError`` and return a failed row."""
+        """Check the system's inputs, then solve it as the parent does; log any exception from the
+        solve and return a failed row.
+
+        Raises
+        ------
+        ValueError
+            If ``z_l >= z_s``, or ``mu_min`` and ``mu_max`` are invalid.
+        """
+        self._check_inputs(values, system_index)
         try:
             row = super()._solve_system(lens, values, rng, device, system_index)
-        except RuntimeError as err:
-            logger.warning("Lens system %d failed and is flagged: %s", system_index, err)
+        except Exception as err:
+            logger.warning("Lens system %d failed and is flagged: %s: %s", system_index, type(err).__name__, err)
             return self._failed_row()
         row["failed"] = False
         return row
+
+    def _check_inputs(self, values, system_index):
+        """The input checks the parent makes before its solve, raising the same ``ValueError``."""
+        z_l = values[self._z_l_name] if self._z_l_name is not None else self._z_l_value
+        if z_l is not None and z_l >= values["z_s"]:
+            raise ValueError(
+                f"{_describe_system(system_index, values)}: z_l ({z_l}) must be less than z_s ({values['z_s']})."
+            )
+        try:
+            _check_mu_bounds(values["mu_min"], values["mu_max"])
+        except ValueError as err:
+            raise ValueError(f"{_describe_system(system_index, values)}: {err}") from None
 
     def _failed_row(self):
         """The output row of a system the solver could not solve."""

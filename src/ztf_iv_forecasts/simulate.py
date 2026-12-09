@@ -1,7 +1,9 @@
 """Run a simulation for one supernova class and seed, writing its output and metadata."""
 
 import argparse
+import importlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -13,18 +15,78 @@ import numpy as np
 from lightcurvelynx.simulate import simulate_lightcurves
 
 from ztf_iv_forecasts.model import SN_CLASSES, Z_MAX_DEFAULT, build_setup
+from ztf_iv_forecasts.sky import check_dustmaps
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 
+# How a run's random generator is built from its seed and class (see run_rng).
+RNG_SCHEME = "numpy.random.default_rng([seed, SN_CLASSES.index(sn_class)])"
 
-def _commit():
+# Packages whose __version__ the metadata records.
+_VERSIONED = ("numpy", "scipy", "astropy", "sncosmo", "torch")
+
+
+def run_rng(sn_class, seed) -> np.random.Generator:
+    """The random generator of the run of one class and seed, built as ``RNG_SCHEME`` says.
+
+    It depends on the class as well as the seed, so runs of different classes with one seed draw
+    different systems.
+    """
+    return np.random.default_rng([seed, SN_CLASSES.index(sn_class)])
+
+
+def _git(directory, *args):
+    """The output of ``git <args>`` run in ``directory``, or None if git fails."""
     try:
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=_PACKAGE_DIR, capture_output=True, text=True, check=True
-        )
+        out = subprocess.run(["git", *args], cwd=directory, capture_output=True, text=True, check=True)
     except (OSError, subprocess.CalledProcessError):
         return None
-    return out.stdout.strip() or None
+    return out.stdout.strip()
+
+
+def git_head(directory=_PACKAGE_DIR) -> str | None:
+    """HEAD of the git checkout holding the package in ``directory`` (default: this package), or None.
+
+    None also when that checkout does not track the package's ``__init__.py``, so that a package
+    installed inside some other repository (an environment kept in a git directory, say) is not
+    given that repository's HEAD.
+    """
+    if _git(directory, "ls-files", "--error-unmatch", "__init__.py") is None:
+        return None
+    return _git(directory, "rev-parse", "HEAD") or None
+
+
+def _dirty() -> bool | None:
+    """Whether this repository has modified tracked files; None if git cannot tell."""
+    status = _git(_PACKAGE_DIR, "status", "--porcelain", "--untracked-files=no")
+    return None if status is None else bool(status)
+
+
+def run_metadata(settings, *, num_samples, seed, num_jobs, batch_size) -> dict:
+    """The metadata of one run: what is needed to regenerate it, and the code that ran.
+
+    ``settings`` are the setup's settings (``SimulationSetup.settings``). lightcurvelynx simulates
+    ``effective_batch_size = min(batch_size, ceil(num_samples / num_jobs))`` systems per batch with
+    one seed per batch, so the draws depend on ``num_jobs`` as well as on the seed and the class.
+    """
+    sn_class = settings["sn_class"]
+    return {
+        **settings,
+        "num_samples": num_samples,
+        "seed": seed,
+        "batch_size": batch_size,
+        "lightcurvelynx_version": lightcurvelynx.__version__,
+        "caustics_version": caustics.__version__,
+        "commit": git_head(),
+        "num_jobs": num_jobs,
+        "effective_batch_size": min(batch_size, math.ceil(num_samples / num_jobs)),
+        "class_index": SN_CLASSES.index(sn_class),
+        "rng_scheme": RNG_SCHEME,
+        "lightcurvelynx_commit": git_head(Path(lightcurvelynx.__file__).resolve().parent),
+        "caustics_commit": git_head(Path(caustics.__file__).resolve().parent),
+        "dirty": _dirty(),
+        "versions": {name: str(importlib.import_module(name).__version__) for name in _VERSIONED},
+    }
 
 
 def _ensure_package_importable_by_workers():
@@ -71,6 +133,25 @@ def run(
     overwrite=False,
     progress_bar=False,
 ) -> list[Path]:
+    """Simulate ``num_samples`` systems of one class with one seed into ``out_dir``.
+
+    The dust maps, the arguments and the setup are all checked before the output directory is
+    created or any earlier file of this class and seed is removed, so a bad call leaves earlier
+    output alone. The metadata file ``{sn_class}_seed{seed}_meta.json`` is written last, after the
+    simulation succeeded. Returns the paths of the simulation output.
+    """
+    check_dustmaps()
+    if sn_class not in SN_CLASSES:
+        raise ValueError(f"Unknown supernova class {sn_class!r}; expected one of {SN_CLASSES}.")
+    if num_samples <= 0:
+        raise ValueError(f"num_samples must be positive, got {num_samples}.")
+    if batch_size <= 0:
+        raise ValueError(f"batch_size must be positive, got {batch_size}.")
+    if num_jobs < 1:
+        raise ValueError(f"num_jobs must be at least 1, got {num_jobs}.")
+    rng = run_rng(sn_class, seed)
+    setup = build_setup(sn_class, z_max=z_max, tilt_sigma=tilt_sigma)
+
     out_dir = Path(out_dir)
     stem = f"{sn_class}_seed{seed}"
     existing = run_files(out_dir, sn_class, seed)
@@ -80,15 +161,14 @@ def run(
     for path in existing:
         path.unlink()
 
-    setup = build_setup(sn_class, z_max=z_max, tilt_sigma=tilt_sigma)
-    if num_jobs is not None and num_jobs > 1:
+    if num_jobs > 1:
         _ensure_package_importable_by_workers()
     result = simulate_lightcurves(
         setup.model,
         num_samples,
         setup.survey,
         rest_time_window_offset=setup.rest_window,
-        rng=np.random.default_rng(seed),
+        rng=rng,
         output_file_path=out_dir / f"{stem}.parquet",
         num_jobs=num_jobs,
         batch_size=batch_size,
@@ -96,15 +176,7 @@ def run(
     )
     paths = [Path(result)] if isinstance(result, (str, Path)) else [Path(p) for p in result]
 
-    meta = {
-        **setup.settings,
-        "num_samples": num_samples,
-        "seed": seed,
-        "batch_size": batch_size,
-        "lightcurvelynx_version": lightcurvelynx.__version__,
-        "caustics_version": caustics.__version__,
-        "commit": _commit(),
-    }
+    meta = run_metadata(setup.settings, num_samples=num_samples, seed=seed, num_jobs=num_jobs, batch_size=batch_size)
     (out_dir / f"{stem}_meta.json").write_text(json.dumps(meta, indent=2))
     return paths
 

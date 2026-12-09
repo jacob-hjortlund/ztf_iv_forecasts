@@ -14,11 +14,31 @@ B_MIN_DEG = 7.0
 DEC_MIN_DEG = -31.0
 
 _DEFAULT_DUSTMAPS_DIR = "/home/jacob/PhD/Projects/JOLTEON/lightcurvelynx/data/dustmaps"
+_SFD_FILES = ("SFD_dust_4096_ngp.fits", "SFD_dust_4096_sgp.fits")
 
 
 def dustmaps_dir():
-    """The directory holding the dust maps: ``$ZTF_IV_DUSTMAPS_DIR`` if set, else the default."""
-    return Path(os.environ.get("ZTF_IV_DUSTMAPS_DIR", _DEFAULT_DUSTMAPS_DIR))
+    """The directory holding the dust maps: ``$ZTF_IV_DUSTMAPS_DIR`` if set and not empty, else the default."""
+    return Path(os.environ.get("ZTF_IV_DUSTMAPS_DIR") or _DEFAULT_DUSTMAPS_DIR)
+
+
+def _missing_sfd_files(sfd_dir):
+    return [name for name in _SFD_FILES if not (Path(sfd_dir) / name).is_file()]
+
+
+def check_dustmaps():
+    """Raise FileNotFoundError unless both SFD maps are in the ``sfd`` subdirectory of ``dustmaps_dir()``.
+
+    The maps are first read by the workers, after their first batch of lens solves, so a run checks
+    for them before any other work.
+    """
+    sfd_dir = dustmaps_dir() / "sfd"
+    missing = _missing_sfd_files(sfd_dir)
+    if missing:
+        raise FileNotFoundError(
+            f"SFD dust maps {missing} not found in {sfd_dir}; set ZTF_IV_DUSTMAPS_DIR to the directory whose "
+            "sfd/ subdirectory holds them (they are never downloaded)."
+        )
 
 
 class SkyPositionSampler(NumpyRandomFunc):
@@ -88,11 +108,7 @@ class LazySFDQuery:
             import dustmaps.sfd
 
             sfd_dir = Path(self.data_dir) / "sfd"
-            missing = [
-                name
-                for name in ("SFD_dust_4096_ngp.fits", "SFD_dust_4096_sgp.fits")
-                if not (sfd_dir / name).is_file()
-            ]
+            missing = _missing_sfd_files(sfd_dir)
             if missing:
                 raise FileNotFoundError(f"SFD dust maps {missing} not found in {sfd_dir}; they are not downloaded.")
             self._sfd = dustmaps.sfd.SFDQuery(map_dir=str(sfd_dir))

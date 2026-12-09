@@ -17,7 +17,8 @@ from ztf_iv_forecasts.sources_ia import build_snia_source
 from ztf_iv_forecasts.survey import N_NIGHTS, REST_WINDOW, T0_MAX, T0_MIN, nightly_survey
 from ztf_iv_forecasts.unresolved import UnresolvedStrongLensModel
 
-# Range of source redshifts.
+# Range of source redshifts. The survey table and the range of reference epochs are built for
+# sources out to Z_MAX_DEFAULT, so it is also the largest z_max allowed.
 Z_MIN = 0.01
 Z_MAX_DEFAULT = 2.0
 
@@ -43,7 +44,8 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
     sn_class : str
         One of ``SN_CLASSES``.
     z_max : float, optional
-        Upper limit of the uniform source redshift. Default: ``Z_MAX_DEFAULT``.
+        Upper limit of the uniform source redshift, with ``Z_MIN < z_max <= Z_MAX_DEFAULT``.
+        Default: ``Z_MAX_DEFAULT``.
     tilt_sigma : bool, optional
         Draw lens velocity dispersions from the sigma^4-weighted function. Default: True.
     n_nights : int, optional
@@ -57,12 +59,19 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
     Raises
     ------
     ValueError
-        If ``sn_class`` is not one of ``SN_CLASSES``.
+        If ``sn_class`` is not one of ``SN_CLASSES``, or ``z_max`` is outside ``(Z_MIN, Z_MAX_DEFAULT]``.
     """
     if sn_class not in SN_CLASSES:
         raise ValueError(f"Unknown supernova class {sn_class!r}; expected one of {SN_CLASSES}.")
+    if not Z_MIN < z_max <= Z_MAX_DEFAULT:
+        raise ValueError(
+            f"z_max must satisfy {Z_MIN} < z_max <= {Z_MAX_DEFAULT}, got {z_max}: the survey table and the "
+            "range of reference epochs are built for sources out to that redshift."
+        )
 
     source_z = NumpyRandomFunc("uniform", low=Z_MIN, high=z_max, outputs=["redshift"], node_label="source_z")
+    # Despite its label, this node's t0 is the source's reference epoch, not the explosion time: the
+    # SALT3 B-band maximum for SN Ia, and phase 0 of the template for core collapse.
     explosion = NumpyRandomFunc("uniform", low=T0_MIN, high=T0_MAX, outputs=["t0"], node_label="explosion")
     sky = SkyPositionSampler(node_label="sky")
     source_params = {"redshift": source_z.redshift, "t0": explosion.t0, "ra": sky.ra, "dec": sky.dec}

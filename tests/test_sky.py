@@ -1,11 +1,12 @@
 import pickle
+from pathlib import Path
 
 import numpy as np
 import pytest
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 
-from ztf_iv_forecasts.sky import LazySFDQuery, SkyPositionSampler, dustmaps_dir, milky_way_dust
+from ztf_iv_forecasts.sky import LazySFDQuery, SkyPositionSampler, check_dustmaps, dustmaps_dir, milky_way_dust
 
 
 def _draw(n, seed=0):
@@ -62,3 +63,24 @@ def test_querying_dust_does_not_write_the_dustmaps_configuration(monkeypatch):
     query = pickle.loads(pickle.dumps(LazySFDQuery()))
     ebv = float(query.query(SkyCoord(150.0 * u.deg, 20.0 * u.deg)))
     assert 0.0 < ebv < 1.0
+
+
+def test_the_dust_maps_check_names_the_directory_and_the_variable(monkeypatch, tmp_path):
+    monkeypatch.setenv("ZTF_IV_DUSTMAPS_DIR", str(tmp_path))
+    with pytest.raises(FileNotFoundError) as err:
+        check_dustmaps()
+    assert str(tmp_path / "sfd") in str(err.value) and "ZTF_IV_DUSTMAPS_DIR" in str(err.value)
+    (tmp_path / "sfd").mkdir()
+    (tmp_path / "sfd" / "SFD_dust_4096_ngp.fits").write_text("x")
+    with pytest.raises(FileNotFoundError, match="SFD_dust_4096_sgp.fits"):
+        check_dustmaps()
+    (tmp_path / "sfd" / "SFD_dust_4096_sgp.fits").write_text("x")
+    check_dustmaps()
+
+
+def test_an_empty_dustmaps_variable_means_the_default_directory(monkeypatch):
+    monkeypatch.delenv("ZTF_IV_DUSTMAPS_DIR", raising=False)
+    default = dustmaps_dir()
+    monkeypatch.setenv("ZTF_IV_DUSTMAPS_DIR", "")
+    assert dustmaps_dir() == default and default != Path(".")
+    check_dustmaps()                                                  # the default directory holds the maps

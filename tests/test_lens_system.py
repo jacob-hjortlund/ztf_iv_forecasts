@@ -1,3 +1,5 @@
+import logging
+
 import numpy as np
 import pytest
 
@@ -44,39 +46,60 @@ def test_population_draws_are_valid_lens_systems():
     assert np.all(state["mesh"]["min_img_sep"] <= 1e-2)
 
 
-@pytest.mark.slow
-def test_round_lens_cross_section_is_the_einstein_disc():
+def _fixed_system(z_l=0.3, **kwargs):
+    """A flagged system for a round lens with fixed parameters: Einstein radius 1 arcsec, z_s = 1."""
     import caustics
     from ztf_iv_forecasts.cosmology import caustics_cosmology
     cosmo = caustics_cosmology()
     lens = caustics.SinglePlane(cosmology=cosmo, name="lens", lenses=[
         caustics.SIE(cosmology=cosmo, name="sie", x0=0.0, y0=0.0, s=0.0),
         caustics.ExternalShear(cosmology=cosmo, name="shear", x0=0.0, y0=0.0)])
-    system = FlaggedCausticsStrongLensSystem(
+    return FlaggedCausticsStrongLensSystem(
         lens, z_s=1.0, fov=5.0, init_res=32, min_img_sep=1e-2, max_images=5, node_label="system",
-        lens_parameters={"lens.z_l": 0.3, "sie.q": 0.999, "sie.phi": 0.0, "sie.Rein": 1.0,
-                         "shear.gamma_1": 0.0, "shear.gamma_2": 0.0})
-    area = system.sample_parameters(num_samples=1, rng_info=np.random.default_rng(2))["system"]["area"]
-    assert area == pytest.approx(np.pi, rel=0.03)
+        lens_parameters={"lens.z_l": z_l, "sie.q": 0.999, "sie.phi": 0.0, "sie.Rein": 1.0,
+                         "shear.gamma_1": 0.0, "shear.gamma_2": 0.0}, **kwargs)
 
 
 @pytest.mark.slow
-def test_a_solver_failure_is_flagged_and_leaves_other_systems_unchanged(monkeypatch, caplog):
-    clean = _nodes().system.sample_parameters(num_samples=3, rng_info=np.random.default_rng(3))["system"]
+def test_round_lens_cross_section_is_the_einstein_disc():
+    area = _fixed_system().sample_parameters(num_samples=1, rng_info=np.random.default_rng(2))["system"]["area"]
+    assert area == pytest.approx(np.pi, rel=0.03)
+
+
+def test_a_bad_input_to_the_lens_system_still_raises():
+    with pytest.raises(ValueError, match="must be less than z_s"):            # the lens behind the source
+        _fixed_system(z_l=1.2).sample_parameters(num_samples=1, rng_info=np.random.default_rng(0))
+    mu_max = NumpyRandomFunc("uniform", low=2.0, high=3.0, outputs=["mu_max"], node_label="mu_max")
+    inverted = _fixed_system(mu_min=10.0, mu_max=mu_max.mu_max)              # linked, so checked per system
+    with pytest.raises(ValueError, match="must be greater than mu_min"):
+        inverted.sample_parameters(num_samples=1, rng_info=np.random.default_rng(0))
+
+
+@pytest.fixture(scope="module")
+def clean_systems():
+    return _nodes().system.sample_parameters(num_samples=3, rng_info=np.random.default_rng(3))["system"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [RuntimeError, ValueError, IndexError])
+def test_a_solver_failure_of_any_type_is_flagged_and_leaves_other_systems_unchanged(
+        error, clean_systems, monkeypatch, caplog):
     original, calls = CausticsStrongLensSystem._solve_system, {"n": 0}
 
     def flaky(self, lens, values, rng, device, system_index):
         calls["n"] += 1
         if calls["n"] == 2:
-            raise RuntimeError("system 1: the mesh did not close")
+            raise error("the mesh did not close")
         return original(self, lens, values, rng, device, system_index)
 
     monkeypatch.setattr(CausticsStrongLensSystem, "_solve_system", flaky)
     got = _nodes().system.sample_parameters(num_samples=3, rng_info=np.random.default_rng(3))["system"]
     assert got["failed"].tolist() == [False, True, False]
-    assert "the mesh did not close" in caplog.text
+    [record] = [r for r in caplog.records if r.name == "ztf_iv_forecasts.lens_system"]
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == f"Lens system 1 failed and is flagged: {error.__name__}: the mesh did not close"
     assert got["num_images"][1] == 0 and np.all(got["macro_magnifications"][1] == 0.0)
     assert np.isnan(got["area"][1]) and np.all(np.isnan(got["time_delays"][1]))
     for i in (0, 2):
-        assert got["area"][i] == clean["area"][i]
-        np.testing.assert_array_equal(got["macro_magnifications"][i], clean["macro_magnifications"][i])
+        assert got["area"][i] == clean_systems["area"][i]
+        np.testing.assert_array_equal(got["macro_magnifications"][i], clean_systems["macro_magnifications"][i])
