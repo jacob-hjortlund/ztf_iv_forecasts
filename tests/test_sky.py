@@ -1,0 +1,52 @@
+import pickle
+
+import numpy as np
+import pytest
+from astropy import units as u
+from astropy.coordinates import SkyCoord
+
+from ztf_iv_forecasts.sky import LazySFDQuery, SkyPositionSampler, milky_way_dust
+
+
+def _draw(n, seed=0):
+    state = SkyPositionSampler(node_label="sky").sample_parameters(num_samples=n, rng_info=np.random.default_rng(seed))
+    return state["sky"]["ra"], state["sky"]["dec"]
+
+
+def test_positions_avoid_the_plane_and_the_far_south():
+    ra, dec = _draw(50_000)
+    b = SkyCoord(ra * u.deg, dec * u.deg).galactic.b.deg
+    assert dec.min() >= -31.0 and np.abs(b).min() >= 7.0
+    assert ra.min() >= 0.0 and ra.max() < 360.0
+
+
+def test_positions_are_uniform_over_the_allowed_sky():
+    ra, dec = _draw(200_000)
+    rng = np.random.default_rng(1)
+    ref_ra = rng.uniform(0, 360, 2_000_000)
+    ref_dec = np.degrees(np.arcsin(rng.uniform(-1, 1, 2_000_000)))
+    ok = (ref_dec >= -31.0) & (np.abs(SkyCoord(ref_ra * u.deg, ref_dec * u.deg).galactic.b.deg) >= 7.0)
+    for lo in (-31.0, 0.0, 30.0, 60.0):
+        assert np.mean(dec > lo) == pytest.approx(np.mean(ref_dec[ok] > lo), abs=0.005)
+    assert np.mean(ra < 180.0) == pytest.approx(np.mean(ref_ra[ok] < 180.0), abs=0.005)
+
+
+def test_a_single_draw_is_scalar():
+    ra, dec = _draw(1)
+    assert np.ndim(ra) == 0 and np.ndim(dec) == 0
+
+
+def test_dust_is_sfd_applied_in_the_observer_frame():
+    from dustmaps.sfd import SFDQuery
+
+    node, effect = milky_way_dust(ra=150.0, dec=20.0)
+    assert effect.rest_frame is False
+    ebv = node.sample_parameters(num_samples=1)["mw_ebv"]["ebv"]
+    assert ebv == pytest.approx(float(LazySFDQuery().query(SkyCoord(150.0 * u.deg, 20.0 * u.deg))))
+    assert ebv == pytest.approx(float(SFDQuery().query(SkyCoord(150.0 * u.deg, 20.0 * u.deg))))
+
+
+def test_the_lazy_query_pickles_small():
+    query = LazySFDQuery()
+    query.query(SkyCoord(150.0 * u.deg, 20.0 * u.deg))
+    assert len(pickle.dumps(query)) < 10_000
