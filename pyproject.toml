@@ -1,0 +1,9 @@
+[project]
+name = "ztf_iv_forecasts"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = ["slow: calls the caustics lens solver or runs a simulation"]
