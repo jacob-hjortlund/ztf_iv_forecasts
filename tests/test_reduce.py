@@ -1,4 +1,5 @@
 import json
+import logging
 
 import nested_pandas as npd
 import numpy as np
@@ -8,6 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from ztf_iv_forecasts import reduce as rd
+from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share
 from ztf_iv_forecasts.simulate import run
 
 
@@ -54,6 +56,9 @@ def test_a_run_reduces_to_one_row_per_system(tmp_path):
         else:
             assert len(row["flux_g"]) == 0 and row["night0"] == -1
         assert isinstance(row["window_truncated"], (bool, np.bool_))
+        for name in ("image_mu", "image_delay", "image_x", "image_y"):
+            assert len(row[name]) == row["num_images"] >= 2 and np.all(np.isfinite(row[name]))
+        assert row["image_delay"][0] == 0.0 and row["image_mu"].sum() == pytest.approx(row["mu_total"])
 
 
 SETTINGS = {"sn_class": "Ia", "z_min": 0.01, "z_max": 2.0, "tilt_sigma": True}
@@ -66,7 +71,9 @@ def _system(*, failed, area, num_images, delays, peak_flux):
               "system.num_images": num_images, "system.macro_magnifications": np.array([2.0, 0.5, 0.0, 0.0, 0.0]) * (num_images > 0),
               "system.time_delays": np.array(delays), "system.area": area, "system.failed": failed,
               "sky.ra": 150.0, "sky.dec": 20.0, "mw_ebv.ebv": 0.02, "explosion.t0": 60300.0,
-              "stretch.x1": 0.1, "colour.c": 0.0}
+              "stretch.x1": 0.1, "colour.c": 0.0,
+              "system.image_x": np.where(np.arange(5) < num_images, [0.9, -0.4, 0.0, 0.0, 0.0], np.nan),
+              "system.image_y": np.where(np.arange(5) < num_images, [0.1, -0.3, 0.0, 0.0, 0.0], np.nan)}
     nights = np.arange(60250.0, 60450.0)
     shape = np.clip(1.0 - np.abs(nights - 60300.0) / 30.0, 0.0, None) * peak_flux
     mjd = np.concatenate([nights + 0.30, nights + 0.32, nights + 0.34])
@@ -78,6 +85,7 @@ def test_a_failed_system_keeps_a_row_but_no_weight_or_flux():
     assert row["failed"] and not row["kept"] and row["weight"] == 0.0 and np.isfinite(row["weight_sis"])
     assert row["mu_total"] == 0.0 and row["max_delay"] == 0.0 and len(row["flux_g"]) == 0
     assert np.isnan(row["t_peak"]) and not row["window_truncated"]
+    assert all(len(row[name]) == 0 for name in ("image_mu", "image_delay", "image_x", "image_y"))
 
 
 def test_a_late_image_marks_the_window_as_truncated():
@@ -90,6 +98,10 @@ def test_a_late_image_marks_the_window_as_truncated():
     assert late["night0"] == 60250 and len(late["flux_r"]) == 200
     assert late["t_peak"] == pytest.approx(60300.3, abs=0.05)
     assert late["template_index"] == -1 and late["x1"] == 0.1 and np.isnan(late["host_av"])
+    np.testing.assert_array_equal(late["image_mu"], [2.0, 0.5])
+    np.testing.assert_array_equal(late["image_delay"], [0.0, 400.0])
+    np.testing.assert_array_equal(late["image_x"], [0.9, -0.4])
+    np.testing.assert_array_equal(late["image_y"], [0.1, -0.3])
 
 
 NEAR = [0.0, 20.0, np.nan, np.nan, np.nan]
@@ -105,19 +117,29 @@ def test_core_collapse_parameters_are_read_when_present():
     assert np.isnan(row["x1"]) and np.isnan(row["c"])
 
 
-def _write_run(run_dir, seed, parts):
-    """A small simulation output for one run: one file per list of source redshifts in ``parts``."""
+FAILED = {"failed": True, "area": np.nan, "num_images": 0, "delays": [np.nan] * 5, "peak_flux": 0.0}
+SOLVED = {"failed": False, "area": 1.0, "num_images": 2, "delays": NEAR, "peak_flux": 1e6}
+
+
+def _write_run(run_dir, seed, parts, *, failed=()):
+    """A small simulation output for one run: one file per list of source redshifts in ``parts``; the
+    systems whose positions in the run are in ``failed`` are failed systems."""
     stem = f"Ia_seed{seed}"
     names = [f"{stem}.parquet"] if len(parts) == 1 else [f"{stem}_part{i}.parquet" for i in range(len(parts))]
+    position = 0
     for name, redshifts in zip(names, parts):
         rows, curves = [], []
         for i, z in enumerate(redshifts):
-            params, mjd, filters, flux = _system(failed=False, area=1.0, num_images=2, delays=NEAR, peak_flux=1e6)
+            params, mjd, filters, flux = _system(**(FAILED if position in failed else SOLVED))
+            position += 1
             rows.append(params | {"source_z.redshift": z})
             curves.append(pd.DataFrame({"mjd": mjd, "filter": filters, "flux_perfect": flux}, index=[i] * len(mjd)))
-        frame = npd.NestedFrame({"params": rows}).join_nested(pd.concat(curves), "lightcurve")
+        # A pyarrow struct column, as lightcurvelynx writes it, so that a NaN parameter stays NaN.
+        params = pa.array(rows)
+        frame = npd.NestedFrame({"params": pd.Series(params, dtype=pd.ArrowDtype(params.type))})
+        frame = frame.join_nested(pd.concat(curves), "lightcurve")
         frame.to_parquet(run_dir / name)
-    (run_dir / f"{stem}_meta.json").write_text(json.dumps(SETTINGS | {"seed": seed}))
+    (run_dir / f"{stem}_meta.json").write_text(json.dumps(SETTINGS | {"seed": seed, "num_samples": position}))
 
 
 def test_the_command_reduces_one_run_and_deletes_only_its_parts(tmp_path):
@@ -129,9 +151,62 @@ def test_the_command_reduces_one_run_and_deletes_only_its_parts(tmp_path):
         ["Ia_seed1_meta.json", reduced.name, "Ia_seed10.parquet", "Ia_seed10_meta.json"])
     schema = pq.read_schema(reduced)
     assert all(schema.field(f"flux_{f}").type == pa.list_(pa.float32()) for f in "gri")
+    assert all(schema.field(name).type == pa.list_(pa.float64())
+               for name in ("image_mu", "image_delay", "image_x", "image_y"))
     df = rd.load_reduced([reduced])
     assert df["sample_id"].tolist() == [0, 1, 2] and df["z_source"].tolist() == [0.1, 0.2, 0.3]
     assert df["kept"].all() and all(len(f) == 200 for f in df["flux_i"])
-    with pytest.raises(FileNotFoundError):                 # the parts are gone; the reduced file is not replaced
-        rd.reduce_run(tmp_path, "Ia", 1)
-    assert len(rd.load_reduced([reduced])) == 3
+    before = reduced.stat().st_mtime_ns                    # the parts are gone; the complete table stays
+    assert rd.reduce_run(tmp_path, "Ia", 1) == reduced and reduced.stat().st_mtime_ns == before
+
+
+def test_the_table_records_its_reduction(tmp_path):
+    _write_run(tmp_path, 1, [[0.1, 0.2]])
+    reduced = rd.reduce_run(tmp_path, "Ia", 1, faint_margin_mag=1.2)
+    meta = {key.decode(): json.loads(value) for key, value in pq.read_schema(reduced).metadata.items()}
+    assert meta["faint_margin"] == 1.2 and meta["num_samples"] == 2
+    assert isinstance(meta["reduce_commit"], str) and len(meta["reduce_commit"]) == 40
+    assert len(rd.load_reduced([reduced])) == 2
+
+
+def test_a_run_with_a_missing_part_raises_and_keeps_the_earlier_table(tmp_path):
+    _write_run(tmp_path, 1, [[0.1], [0.2]])                # an earlier version of the run, completely reduced
+    reduced = rd.reduce_run(tmp_path, "Ia", 1)
+    earlier = reduced.read_bytes()
+    _write_run(tmp_path, 1, [[0.1, 0.2], [0.3]])           # the run as it is now, with 3 systems ...
+    (tmp_path / "Ia_seed1_part1.parquet").unlink()         # ... and its second part lost
+    with pytest.raises(RuntimeError, match=r"\b2 rows.*num_samples = 3"):
+        rd.reduce_run(tmp_path, "Ia", 1, delete_parts=True)
+    assert reduced.read_bytes() == earlier
+    assert (tmp_path / "Ia_seed1_part0.parquet").exists()
+    assert not (tmp_path / "Ia_seed1_reduced.parquet.partial").exists()
+
+
+def test_a_complete_table_is_not_reduced_again_and_its_leftover_parts_go(tmp_path):
+    _write_run(tmp_path, 1, [[0.1, 0.2], [0.3]])
+    reduced = rd.reduce_run(tmp_path, "Ia", 1)
+    before = (reduced.read_bytes(), reduced.stat().st_mtime_ns)
+    (tmp_path / "Ia_seed1_part0.parquet").unlink()         # a job killed while deleting the parts
+    assert rd.reduce_run(tmp_path, "Ia", 1, delete_parts=True) == reduced
+    assert (reduced.read_bytes(), reduced.stat().st_mtime_ns) == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["Ia_seed1_meta.json", "Ia_seed1_reduced.parquet"]
+
+
+def test_the_failed_share_is_the_share_of_weight_sis_on_failed_systems():
+    assert FAILURE_GATE == 0.01
+    assert failed_share(np.array([False, True, False, False]), np.array([3.0, 1.0, 2.0, 2.0])) == pytest.approx(1 / 8)
+    assert failed_share(np.array([False, False]), np.array([3.0, 1.0])) == 0.0
+
+
+def test_the_command_exits_with_status_3_above_the_failure_gate(tmp_path, caplog, capsys):
+    caplog.set_level(logging.INFO, logger="ztf_iv_forecasts.reduce")
+    _write_run(tmp_path, 1, [[0.1, 0.2], [0.3]], failed={1})
+    with pytest.raises(SystemExit) as exit_:
+        rd.main(["--run-dir", str(tmp_path), "--sn-class", "Ia", "--seed", "1", "--delete-parts"])
+    assert exit_.value.code == 3
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["Ia_seed1_meta.json", "Ia_seed1_reduced.parquet"]
+    df = rd.load_reduced([tmp_path / "Ia_seed1_reduced.parquet"])
+    share = failed_share(df["failed"].to_numpy(), df["weight_sis"].to_numpy())
+    assert df["failed"].tolist() == [False, True, False] and share > FAILURE_GATE
+    assert f"1 of 3 systems failed, carrying {share:.4g} of the summed weight_sis" in caplog.text
+    assert "failure gate" in capsys.readouterr().err

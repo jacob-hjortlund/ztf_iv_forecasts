@@ -1,9 +1,41 @@
 """Reduce one run's simulation output to a compact table: one row per system, with its parameters,
 rate weight and, for systems bright enough that some strategy could detect them, the nightly
-noise-free light curve."""
+noise-free light curve.
+
+The columns of the reduced table:
+
+- ``sn_class``, ``seed``, ``sample_id``: the run, and the system's position in it, from 0.
+- ``z_source``, ``z_lens``, ``sigma_vd`` (km/s), ``einstein_radius`` (arcsec), ``axis_ratio``,
+  ``shear``: the source redshift and the lens.
+- ``num_images``, ``mu_total`` (the summed magnification of the images), ``max_delay`` (days, the
+  latest image's delay), ``area_arcsec2`` (the multiply-imaged region of the source plane),
+  ``failed`` (the lens solver failed: no images and a zero ``weight``).
+- ``ra``, ``dec`` (degrees), ``ebv_mw`` (Milky Way E(B-V)), ``t0`` (the reference epoch, MJD).
+- ``x1``, ``c`` for SN Ia (NaN otherwise); ``template_index``, ``host_av``, ``mag_shift`` for core
+  collapse (-1 or NaN otherwise).
+- ``weight`` (yr^-1 sr^-1), and ``weight_sis``, the same with the area of the SIS Einstein disc,
+  which a failed system keeps.
+- ``t_peak`` (MJD of the brightest point) and ``peak_mag_<f>`` (noise-free peak AB magnitude per filter).
+- ``kept``: brighter, in some filter, than the deepest stacked depth plus the faint margin.
+- ``window_truncated``: some image's reference time (``t0`` plus its delay) lies within
+  ``TRUNCATION_MARGIN_DAYS`` (10 days) of the end of the simulated window, or after it. An image
+  that peaks inside the window and whose decline is cut is not flagged; ``t0``, ``z_source``,
+  ``max_delay`` and the window in the run's metadata allow any other criterion later.
+- ``night0`` and ``flux_<f>``: for a kept system, the integer MJD of the first night and the
+  nightly noise-free flux (nJy, NaN where a night has no epoch in that filter); -1 and empty
+  otherwise.
+- ``image_mu``, ``image_delay``, ``image_x``, ``image_y``: one entry per image, in arrival order,
+  of the magnification, the delay (days, 0 for the first image) and the position (arcsec, east
+  and north of the lens); empty for a failed system.
+
+The table's schema metadata records the reduction, as JSON values: ``faint_margin``,
+``reduce_commit`` (this repository's HEAD) and ``num_samples``.
+"""
 
 import argparse
 import json
+import logging
+import sys
 from pathlib import Path
 
 import nested_pandas as npd
@@ -12,9 +44,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from ztf_iv_forecasts.conditions import AB_ZP_NJY, DEPTH_5SIGMA, FILTERS, MAX_EXPOSURES, NIGHT_FRACTION, SN_CLASSES
-from ztf_iv_forecasts.reduced_io import load_reduced  # noqa: F401 (re-exported)
-from ztf_iv_forecasts.simulate import part_files
+from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share, load_reduced  # noqa: F401 (re-exported)
+from ztf_iv_forecasts.simulate import git_head, part_files
 from ztf_iv_forecasts.weights import rate_weight
+
+logger = logging.getLogger(__name__)
 
 FAINT_MARGIN_MAG = 1.5
 TRUNCATION_MARGIN_DAYS = 10.0
@@ -34,6 +68,7 @@ _SCHEMA = pa.schema(
     + [(f"peak_mag_{f}", pa.float64()) for f in FILTERS]
     + [("kept", pa.bool_()), ("window_truncated", pa.bool_()), ("night0", pa.int64())]
     + [(f"flux_{f}", pa.list_(pa.float32())) for f in FILTERS]
+    + [(name, pa.list_(pa.float64())) for name in ("image_mu", "image_delay", "image_x", "image_y")]
 )
 
 
@@ -103,6 +138,8 @@ def reduce_row(params, mjd, filters, flux, settings, *, faint_margin_mag=FAINT_M
     num_images = int(params["system.num_images"])
     magnifications = np.asarray(params["system.macro_magnifications"], dtype=float)[:num_images]
     delays = np.asarray(params["system.time_delays"], dtype=float)[:num_images]
+    image_x = np.asarray(params["system.image_x"], dtype=float)[:num_images]
+    image_y = np.asarray(params["system.image_y"], dtype=float)[:num_images]
     max_delay = float(delays.max()) if num_images > 0 else 0.0
     failed = bool(params["system.failed"])
     z_source = float(params["source_z.redshift"])
@@ -149,6 +186,10 @@ def reduce_row(params, mjd, filters, flux, settings, *, faint_margin_mag=FAINT_M
         "kept": kept,
         "window_truncated": bool(t0 + max_delay > last_epoch - TRUNCATION_MARGIN_DAYS),
         "night0": night0 if kept else -1,
+        "image_mu": magnifications,
+        "image_delay": delays,
+        "image_x": image_x,
+        "image_y": image_y,
     }
     for k, f in enumerate(FILTERS):
         row[f"flux_{f}"] = np.ascontiguousarray(dense[:, k]) if kept else np.empty(0, dtype=np.float32)
@@ -170,46 +211,97 @@ def _systems(path):
         yield params, mjd[start:end], filters[start:end], flux[start:end]
 
 
-def reduce_run(run_dir, sn_class, seed, *, faint_margin_mag=FAINT_MARGIN_MAG) -> Path:
+def failures(path) -> tuple[int, float]:
+    """The number of failed systems in a reduced file, and their share of the summed ``weight_sis``."""
+    table = pq.read_table(path, columns=["failed", "weight_sis"])
+    failed = table["failed"].to_numpy()
+    return int(failed.sum()), failed_share(failed, table["weight_sis"].to_numpy())
+
+
+def reduce_run(run_dir, sn_class, seed, *, faint_margin_mag=FAINT_MARGIN_MAG, delete_parts=False) -> Path:
     """Reduce one run's simulation output, one file at a time, to ``{sn_class}_seed{seed}_reduced.parquet``.
 
     Rows follow the simulation order and ``sample_id`` counts them from 0. The table is written to
-    a temporary name and renamed when complete, so an interrupted reduction leaves no reduced file.
+    a temporary name and replaces the reduced file only if it has as many rows as ``num_samples`` in
+    the run's metadata, so an interrupted or incomplete reduction leaves any earlier reduced file
+    as it was. If the reduced file already has ``num_samples`` rows, the run is already reduced
+    (a job killed while deleting the parts) and is not reduced again. ``delete_parts`` removes the
+    run's simulation output once the reduced file is complete.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the run has no metadata (its simulation did not finish), or it needs reducing and has no
+        simulation output.
+    RuntimeError
+        If the reduction does not have ``num_samples`` rows (part of the simulation output is missing).
     """
     run_dir = Path(run_dir)
     stem = f"{sn_class}_seed{seed}"
+    meta_path = run_dir / f"{stem}_meta.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"no metadata for {stem} in {run_dir}: its simulation did not finish")
+    settings = json.loads(meta_path.read_text())
+    num_samples = settings["num_samples"]
     parts = part_files(run_dir, sn_class, seed)
-    if not parts:
-        raise FileNotFoundError(f"no simulation output for {stem} in {run_dir}")
-    settings = json.loads((run_dir / f"{stem}_meta.json").read_text())
     out = run_dir / f"{stem}_reduced.parquet"
-    partial = run_dir / f"{stem}_reduced.parquet.partial"
+    if out.is_file() and pq.read_metadata(out).num_rows == num_samples:
+        logger.info("%s already holds the %d systems of the run; it is not reduced again", out, num_samples)
+    else:
+        if not parts:
+            raise FileNotFoundError(f"no simulation output for {stem} in {run_dir}")
+        _reduce_parts(parts, run_dir / f"{stem}_reduced.parquet.partial", out, settings, seed, faint_margin_mag)
+        num_failed, share = failures(out)
+        logger.info("%s: %d of %d systems failed, carrying %.4g of the summed weight_sis",
+                    stem, num_failed, num_samples, share)
+    if delete_parts:
+        for part in parts:
+            part.unlink()
+    return out
+
+
+def _reduce_parts(parts, partial, out, settings, seed, faint_margin_mag):
+    """Reduce the simulation output ``parts`` into ``partial``, then rename it to ``out`` if it holds
+    the run's ``num_samples`` rows; otherwise remove it and raise RuntimeError."""
+    num_samples = settings["num_samples"]
+    reduction = {"faint_margin": faint_margin_mag, "reduce_commit": git_head(), "num_samples": num_samples}
+    schema = _SCHEMA.with_metadata({key: json.dumps(value) for key, value in reduction.items()})
     sample_id = 0
-    with pq.ParquetWriter(partial, _SCHEMA) as writer:
+    with pq.ParquetWriter(partial, schema) as writer:
         for part in parts:
             rows = []
             for params, mjd, filters, flux in _systems(part):
                 row = reduce_row(params, mjd, filters, flux, settings, faint_margin_mag=faint_margin_mag)
                 rows.append({"seed": seed, "sample_id": sample_id, **row})
                 sample_id += 1
-            writer.write_table(pa.Table.from_pylist(rows, schema=_SCHEMA))
+            writer.write_table(pa.Table.from_pylist(rows, schema=schema))
+    if sample_id != num_samples:
+        partial.unlink()
+        raise RuntimeError(
+            f"the reduction of {out.name} has {sample_id} rows but the run's metadata has num_samples = "
+            f"{num_samples}: part of the simulation output is missing, so the reduced file is not replaced"
+        )
     partial.replace(out)
-    return out
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--sn-class", required=True, choices=SN_CLASSES)
     parser.add_argument("--seed", required=True, type=int)
     parser.add_argument("--delete-parts", action="store_true", help="delete the run's simulation output once reduced")
     args = parser.parse_args(argv)
-    parts = part_files(args.run_dir, args.sn_class, args.seed)
-    out = reduce_run(args.run_dir, args.sn_class, args.seed)
-    if args.delete_parts:
-        for part in parts:
-            part.unlink()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    out = reduce_run(args.run_dir, args.sn_class, args.seed, delete_parts=args.delete_parts)
     print(out)
+    num_failed, share = failures(out)
+    if share > FAILURE_GATE:
+        print(
+            f"error: the {num_failed} failed systems of {out.name} carry {share:.4g} of the summed weight_sis, "
+            f"above the failure gate of {FAILURE_GATE}",
+            file=sys.stderr,
+        )
+        sys.exit(3)
 
 
 if __name__ == "__main__":
