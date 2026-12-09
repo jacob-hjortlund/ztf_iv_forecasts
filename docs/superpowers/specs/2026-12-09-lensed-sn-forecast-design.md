@@ -1,6 +1,7 @@
 # ZTF IV forecasts: strongly lensed supernovae under different survey strategies
 
-Design, 2026-12-09. Status: awaiting approval.
+Design, 2026-12-09. Status: awaiting approval. Reviewed by a Claude reviewer and
+gemini-4-neon (dual review); their questions are resolved below.
 
 Each decision below is marked **(decided)** when it was made in the design conversation,
 and **(proposed)** when it is a call made while writing this up that has not been confirmed.
@@ -32,6 +33,17 @@ of its output per strategy.
   - the sky area the strategy can afford and the resulting yield per year;
   - the distribution of Δt_disc, and the yield of lensed SNe identified before peak.
 
+**Where the build ends (decided)**
+
+- A tested pipeline: simulation, reduction, post-processing.
+- A pilot run on the local machine.
+- The post-processing and figure scripts, written and run on the pilot output.
+- Job scripts and a short runbook for the production run.
+
+The production run itself is done by the author on the Sunrise HPC and is not part of the
+build. The final numbers come from rerunning the same post-processing and figure scripts
+on the production output.
+
 **Non-goals**
 
 - Resolved images. Every system is treated as one unresolved source.
@@ -40,7 +52,7 @@ of its output per strategy.
 - Contaminants and purity (unlensed transients that pass the magnitude cut).
 - Lens-redshift errors, K-corrections in the magnitude cut.
 - Superluminous SNe and SNe Ibn (no templates in the chosen set).
-- Changing lightcurvelynx or caustics.
+- Changing lightcurvelynx or caustics **(proposed)**.
 
 **Anti-goals** (these would make it a failure even if it runs)
 
@@ -64,9 +76,10 @@ of its output per strategy.
   `lightcurvelynx/resolved_example.py` and `unresolved_example.py` use an older API
   (`caustics_models`, `CausticsLensSpec`) that no longer exists; they define the
   population to follow, not the calls to make.
-- **Where it runs.** The full simulation runs on an HPC, with `simulate_lightcurves`
-  parallelised through an executor **(decided)**. The local machine (16 cores, no GPU) is
-  for tests and pilot runs.
+- **Where it runs.** The production simulation runs on the Sunrise HPC, on the `cops`
+  partition with 64-core nodes, with `simulate_lightcurves` parallelised through an
+  executor **(decided)**. The local machine (16 cores, no GPU) is for tests and the
+  pilot.
 - **Executor rules.** `CausticsStrongLensSystem` needs single-threaded worker processes
   that are not forked (a spawn context), and `cloudpickle` on every worker. It is not
   thread-safe.
@@ -121,7 +134,8 @@ magnitudes are used as quoted, without rescaling **(proposed)**; the effect is b
 
 ### 5.3 Lens population
 
-Follows `resolved_example.py` **(decided)**, with two changes agreed in the conversation.
+Follows `resolved_example.py` **(decided)**, with three changes agreed in the conversation:
+the velocity-dispersion function, the ellipticity sign and the external shear.
 
 - **Lens redshift:** uniform in comoving volume between 0 and the source redshift
   (constant comoving density).
@@ -137,8 +151,11 @@ Follows `resolved_example.py` **(decided)**, with two changes agreed in the conv
   both are wrong for a density per unit σ. Check: this form gives a mean σ of 63.5 km/s
   over all σ (Bernardi tabulates 63.70), a density of 0.0108 Mpc⁻³ between 50 and
   400 km/s, and a singular-isothermal-sphere optical depth of 2.2e-4 at z = 1.
-- **Ellipticity:** Rayleigh with scale `0.38 + 5.7e-4 σ`, truncated at 0.8; axis ratio
-  `q = 1 − e`, floored at 0.2. Position angle uniform.
+- **Ellipticity:** Rayleigh with scale `0.378 − 5.72e-4 σ` (σ in km/s), truncated at 0.8;
+  axis ratio `q = 1 − e`, so q is at least 0.2. Position angle uniform. The minus sign
+  and the constants are LensPop's, the code behind Collett 2015 **(decided)**. The example
+  and the earlier pipeline have a plus sign, which makes massive lenses flatter instead of
+  rounder.
 - **Einstein radius:** `4π (σ/c)² D_ls / D_s`.
 - **Mass model:** singular isothermal ellipsoid plus external shear **(decided)**.
 - **Shear:** strength from a Rayleigh distribution with scale 0.05, angle uniform
@@ -222,6 +239,13 @@ Full mix of subtypes **(decided)**, each simulated as its own class.
 
   The Ic-BL row is the paper's combined "Ic / Ic-pec / Ic-BL" function.
 
+  These are **Vega** magnitudes. Vincenzi et al. 2019 describe the Li et al. 2011
+  functions as calibrated to the Landolt system, which is Vega-based. Bessell R is
+  0.193 mag fainter in AB than in Vega, so the system matters.
+
+  Each class offset is a single flux scale. It must stay adjustable after the run, so a
+  recalibration does not need new simulations.
+
 ### 5.6 Milky Way dust and sky position
 
 - **Dust:** SFD map through `DustmapWrapper`, applied with `ExtinctionEffect` in the
@@ -299,21 +323,38 @@ otherwise (times ε_spec for the spectroscopic version). It is reported per 1000
   identified systems per class.
 - **Statistical error:** every reported rate comes with its Monte Carlo standard error and
   effective sample size.
-- **Failed systems:** `CausticsStrongLensSystem` raises for a system it cannot solve. The
-  run must not die on one system, and failures are counted and reported with their share
-  of the proposal, not silently redrawn.
+- **Avoiding solver failures (decided).** The mesh follows the lens. `min_img_sep` scales
+  with the Einstein radius and is at most 1e-2 arcsec, and `fov` scales with the Einstein
+  radius. Both are set through `FunctionNode`s linked to the Einstein radius. This is
+  expected to prevent failures.
+- **If a system still fails (proposed).** `CausticsStrongLensSystem` raises for a system
+  it cannot solve, and nothing in `compute` or `simulate_lightcurves` catches it, so one
+  failure aborts its whole batch. As a safety net, the run must not die on one system:
+  - **Where it is caught:** in this project, around the node's per-system solve, without
+    changing lightcurvelynx. The node draws every system's seed before its loop, so
+    catching one failure leaves the other systems' draws unchanged.
+  - **How it is recorded:** the system stays in the output, flagged as failed, with no
+    images and no flux. It is never redrawn.
+  - **How it counts:** it is one of the N samples with I = 0, so reported rates are lower
+    bounds by the failed share.
+  - **How it is reported:** the number of failures, and their share of the total lensing
+    rate estimated with the analytic singular-isothermal cross-section `π θ_E²` in place
+    of the unknown `area`.
+  - **Gate:** the pilot reports the failure count, and that share must be below 1%
+    before the production run.
 
 ### 5.10 Running it
 
 - A command-line entry point takes the SN class, the number of samples, a seed and an
   output location, and runs `simulate_lightcurves` with an executor.
-- On the HPC, independent jobs with different seeds run side by side and their outputs are
-  combined afterwards **(proposed)**. The earlier project used SLURM job arrays with one
-  64-core node per task, which fits this.
+- On Sunrise, independent jobs with different seeds run side by side and their outputs
+  are combined afterwards **(proposed)**: a SLURM job array on the `cops` partition with
+  one 64-core node per task, as the earlier project used there.
 - A reduction step turns the simulation output into compact per-system records: the
   parameters, the weight, and the nightly noise-free fluxes. Systems whose noise-free peak
   is more than a set margin fainter than the deepest epoch any strategy uses keep only
-  their parameters and weight, since no strategy can detect them **(proposed)**.
+  their parameters and weight, since no strategy can detect them **(proposed)**. The
+  margin must be wide enough to also cover a later rescaling of a class's brightness.
 
 ## 6. Post-processing
 
@@ -396,7 +437,9 @@ All of this was decided in the conversation.
   - spanning at least 5 days in the observer frame.
 - **Magnitude cut:** at least one detection so far with
   `m − μ(z_lens) < M_cut`, M_cut = −20.5. Any filter, the same cut in all three, no
-  K-correction, lens redshift known exactly. μ is the distance modulus.
+  K-correction, lens redshift known exactly. μ is the distance modulus. m is the observed
+  magnitude. It includes Milky Way extinction, because the simulation applies it, and the
+  cut does not correct for it.
 - **t_identify:** the time of the epoch at which all of the above first hold.
 - **t_peak:** the time at which the noise-free summed light curve is brightest in any of
   g, r, i. It does not depend on the strategy.
@@ -420,6 +463,8 @@ M_cut, s, m_0 and the cut thresholds are parameters.
   - yield and Δt_disc against a common cadence in all three filters;
   - the effect of one filter's cadence or exposures with the other two held fixed;
   - the trade between area, cadence and depth at fixed budget.
+- The table and figure scripts are written and run on the pilot output. Rerun on the
+  production output, they give the final results.
 
 ## 7. Checks the build must pass
 
@@ -428,9 +473,10 @@ M_cut, s, m_0 and the cut thresholds are parameters.
 - **Unresolved model:** for known magnifications and delays, its flux equals the sum of
   the shifted, scaled source fluxes; with one image of magnification 1 it equals the
   source.
-- **Lens population:** the sampled σ distribution has the tabulated mean, and the summed
-  weights reproduce the analytic singular-isothermal-sphere optical depth when shear and
-  ellipticity are switched off.
+- **Lens population:** the sampled σ distribution has the tabulated mean; the axis ratio
+  at fixed σ has the mean the ellipticity relation implies, rounder at higher σ; and the
+  summed weights reproduce the analytic singular-isothermal-sphere optical depth when
+  shear and ellipticity are switched off.
 - **Sources:** the unlensed populations reproduce the input rates, the SN Ia colour and
   stretch distributions, and the core-collapse luminosity functions after dust.
 - **Weights:** a run with tilted draws agrees with a plain run within errors.
@@ -446,8 +492,8 @@ M_cut, s, m_0 and the cut thresholds are parameters.
 
 - Package layout, file formats, and how the reduction step stores light curves.
 - The sky-position sampler for the |b| and declination limits.
-- Mesh settings for `CausticsStrongLensSystem` with shear (`fov`, `init_res`,
-  `min_img_sep`), chosen for a low failure rate.
+- The factors that tie `fov` and `min_img_sep` to the Einstein radius, and `init_res`,
+  checked on the pilot with shear included.
 - The numerical calibration of the core-collapse offsets and scatters. If a class's
   template spread plus dust already exceeds the target r.m.s., use no added scatter and
   report the mismatch.
@@ -455,7 +501,7 @@ M_cut, s, m_0 and the cut thresholds are parameters.
   pilot.
 - How many noise and phase realisations to draw per system in post-processing.
 - The time window per SN class and the resolution used to locate t_peak.
-- Executor wiring and job scripts for the HPC.
+- Executor wiring, and the SLURM job scripts and runbook for the `cops` partition.
 - Figure styling.
 
 ## 9. Sources
