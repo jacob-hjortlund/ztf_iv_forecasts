@@ -16,12 +16,16 @@
 set -euo pipefail
 
 missing=0
-for name in SN_CLASS OUT_DIR REPO_DIR ENV_NAME SLURM_ARRAY_TASK_ID; do
+for name in SN_CLASS OUT_DIR REPO_DIR ENV_NAME; do
     if [ -z "${!name:-}" ]; then
-        echo "error: $name is unset (pass it with sbatch --export=ALL,$name=...; SLURM_ARRAY_TASK_ID needs sbatch --array)" >&2
+        echo "error: $name is unset (export it, or pass it with sbatch --export=ALL,$name=...)" >&2
         missing=1
     fi
 done
+if [ -z "${SLURM_ARRAY_TASK_ID:-}" ]; then
+    echo "error: SLURM_ARRAY_TASK_ID is unset (submit the script as an array job: sbatch --array=<seeds> ...)" >&2
+    missing=1
+fi
 if [ "$missing" -ne 0 ]; then
     exit 2
 fi

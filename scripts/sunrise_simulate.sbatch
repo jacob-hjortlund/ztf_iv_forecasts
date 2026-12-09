@@ -9,7 +9,8 @@
 #SBATCH --cpus-per-task=64
 #SBATCH --exclusive
 # One array task simulates SN_CLASS with seed $SLURM_ARRAY_TASK_ID, then reduces it.
-# Submit from the repository root (the log directory logs/ must exist there), one array per class:
+# Submit from the repository root (the log directory logs/ must exist there), one array per class,
+# with ZTF_IV_DUSTMAPS_DIR exported (the directory whose sfd/ holds the two SFD maps):
 #   sbatch --array=1-50 \
 #       --export=ALL,SN_CLASS=Ia,NUM_SAMPLES=20000,OUT_DIR=<scratch>/ztf_iv/runs,REPO_DIR=$PWD,ENV_NAME=<env> \
 #       scripts/sunrise_simulate.sbatch
@@ -18,9 +19,23 @@
 set -euo pipefail
 
 missing=0
-for name in SN_CLASS NUM_SAMPLES OUT_DIR REPO_DIR ENV_NAME SLURM_ARRAY_TASK_ID; do
+for name in SN_CLASS NUM_SAMPLES OUT_DIR REPO_DIR ENV_NAME ZTF_IV_DUSTMAPS_DIR; do
     if [ -z "${!name:-}" ]; then
-        echo "error: $name is unset (pass it with sbatch --export=ALL,$name=...; SLURM_ARRAY_TASK_ID needs sbatch --array)" >&2
+        echo "error: $name is unset (export it, or pass it with sbatch --export=ALL,$name=...)" >&2
+        missing=1
+    fi
+done
+if [ -z "${SLURM_ARRAY_TASK_ID:-}" ]; then
+    echo "error: SLURM_ARRAY_TASK_ID is unset (submit the script as an array job: sbatch --array=<seeds> ...)" >&2
+    missing=1
+fi
+if [ "$missing" -ne 0 ]; then
+    exit 2
+fi
+# The workers read the dust maps only after their first batch of lens solves, so check them now.
+for map in SFD_dust_4096_ngp.fits SFD_dust_4096_sgp.fits; do
+    if [ ! -f "$ZTF_IV_DUSTMAPS_DIR/sfd/$map" ]; then
+        echo "error: $ZTF_IV_DUSTMAPS_DIR/sfd/$map not found (ZTF_IV_DUSTMAPS_DIR must name the directory whose sfd/ holds the SFD maps)" >&2
         missing=1
     fi
 done
