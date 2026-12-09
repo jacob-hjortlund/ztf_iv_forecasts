@@ -1,0 +1,262 @@
+"""Rates, yields and the discovery lead time of one survey strategy for one supernova class.
+
+A class's reduced table (see ``reduce.py``) is loaded into a ``ReducedSample``: the rate weights and
+nightly light curves of its kept systems, and the number of all its systems. ``evaluate_strategy``
+places each kept system at random in the strategy's cycle, adds noise, keeps the nights the strategy
+observes and finds when the system is identified. The weighted outcomes give rates per 1000 deg^2
+per year with their Monte Carlo errors, yields per year over the strategy's area and the distribution
+of the lead time Δt_disc = t_peak - t_identify (days, positive when identified before the peak).
+
+Only numpy and the light modules are imported, so the post-processing can run without the
+simulation stack.
+"""
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from ztf_iv_forecasts.conditions import FILTERS, NIGHT_FRACTION, SR_PER_1000_DEG2
+from ztf_iv_forecasts.cosmology import distmod
+from ztf_iv_forecasts.identify import Cuts, eps_spec, identify_batch
+from ztf_iv_forecasts.noise import noise_sigma
+from ztf_iv_forecasts.strategies import PHASE_PERIOD, Strategy, observed
+
+DT_QUANTILES = (0.16, 0.5, 0.84)
+_NIGHT_FRACTION = np.array([NIGHT_FRACTION[f] for f in FILTERS])
+
+
+@dataclass
+class ReducedSample:
+    """The kept systems of one class's reduced table, and ``n_total``, the number of all its systems.
+
+    ``flux`` has shape (K, E, 3): each kept system's nightly noise-free flux (nJy) from its first
+    night ``night0``, NaN where a night has no epoch in a filter and after the end of its light curve.
+    """
+
+    sn_class: str
+    n_total: int
+    weight: np.ndarray
+    night0: np.ndarray
+    flux: np.ndarray
+    t_peak: np.ndarray
+    distmod_lens: np.ndarray
+
+    @classmethod
+    def from_frame(cls, df) -> "ReducedSample":
+        """The sample from a reduced table holding one class; columns it does not use are ignored."""
+        classes = df["sn_class"].unique()
+        if len(classes) != 1:
+            raise ValueError(f"a sample holds exactly one SN class, the frame has {len(classes)}: {list(classes)}")
+        kept = df["kept"].to_numpy(dtype=bool)
+        curves = [df[f"flux_{f}"].to_numpy()[kept] for f in FILTERS]
+        lengths = np.fromiter(map(len, curves[0]), dtype=np.int64, count=len(curves[0]))
+        n_nights = int(lengths.max(initial=0))
+        flux = np.full((len(lengths), n_nights, len(FILTERS)), np.nan, dtype=np.float32)
+        if flux.size:
+            # In C order the True entries of in_curve follow the concatenated light curves, row by row.
+            in_curve = np.arange(n_nights) < lengths[:, None]
+            for k, curve in enumerate(curves):
+                flux[..., k][in_curve] = np.concatenate(curve)
+        return cls(
+            sn_class=str(classes[0]),
+            n_total=len(df),
+            weight=df["weight"].to_numpy(dtype=float)[kept],
+            night0=df["night0"].to_numpy(dtype=np.int64)[kept],
+            flux=flux,
+            t_peak=df["t_peak"].to_numpy(dtype=float)[kept],
+            distmod_lens=distmod(df["z_lens"].to_numpy(dtype=float)[kept]),
+        )
+
+
+def _quantile_of_sorted(values, cum_weights, q) -> float:
+    """The q quantile of `values` in ascending order, given their cumulative weights; NaN if none is positive."""
+    total = cum_weights[-1]
+    if not total > 0:
+        return math.nan
+    i = int(np.searchsorted(cum_weights, q * total, side="left"))
+    return float(values[min(i, values.size - 1)])
+
+
+def weighted_quantile(values, weights, q) -> float:
+    """The smallest value at which the weighted cumulative distribution of `values` reaches q.
+
+    This is the inverted cumulative distribution (numpy's ``inverted_cdf`` method with weights).
+    NaN when there are no values or no positive weight.
+    """
+    values = np.asarray(values, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+    if values.size == 0:
+        return math.nan
+    order = np.argsort(values)
+    return _quantile_of_sorted(values[order], np.cumsum(weights[order]), q)
+
+
+def weighted_quantile_se(values, weights, q, rng, n_boot=100) -> float:
+    """The bootstrap standard error of ``weighted_quantile``; NaN when there are no values.
+
+    The sample standard deviation (ddof=1) of the quantile over `n_boot` resamplings of the
+    (value, weight) pairs with replacement. A resampling is drawn as the number of times each pair
+    is picked, which multiplies its weight, so the values are sorted only once.
+    """
+    values = np.asarray(values, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+    n = values.size
+    if n == 0:
+        return math.nan
+    order = np.argsort(values)
+    values, weights = values[order], weights[order]
+    boot = np.empty(n_boot)
+    for b in range(n_boot):
+        picks = np.bincount(rng.integers(0, n, size=n), minlength=n)
+        boot[b] = _quantile_of_sorted(values, np.cumsum(weights * picks), q)
+    # Measured from the first resampling, so that resamplings that all agree give exactly 0.
+    return float(np.std(boot - boot[0], ddof=1))
+
+
+@dataclass
+class StrategyResult:
+    """One strategy's outcome for one class.
+
+    Rates are per 1000 deg^2 per year, with their Monte Carlo errors (``_se``); ``ess`` is the
+    effective sample size of the identification rate. Yields are per year over ``area_deg2``, and
+    NaN when the strategy leaves telescope time unused (``uses_budget`` false). ``dt_values`` holds
+    Δt_disc (days) for every identified system and realisation, with ``dt_weights`` summing to the
+    rate over SR_PER_1000_DEG2; ``dt_q16``, ``dt_q50`` and ``dt_q84`` are its weighted quantiles,
+    with bootstrap errors.
+    """
+
+    sn_class: str
+    label: str
+    cadence: tuple[int, int, int]
+    exposures: tuple[float, float, float]
+    staggered: bool
+    area_deg2: float
+    budget_used: float
+    uses_budget: bool
+    n_total: int
+    rate: float
+    rate_se: float
+    rate_spec: float
+    rate_spec_se: float
+    rate_before_peak: float
+    rate_before_peak_se: float
+    ess: float
+    yield_per_year: float
+    yield_spec_per_year: float
+    yield_before_peak_per_year: float
+    dt_q16: float
+    dt_q50: float
+    dt_q84: float
+    dt_q16_se: float
+    dt_q50_se: float
+    dt_q84_se: float
+    dt_values: np.ndarray
+    dt_weights: np.ndarray
+
+
+def _rate(weight, p, n_total) -> tuple[float, float, float]:
+    """The rate, its Monte Carlo error and the effective sample size of x = weight * p over the kept
+    systems, the n_total - K systems that are not kept having x = 0."""
+    x = weight * p
+    sum_x, sum_x2 = float(x.sum()), float((x * x).sum())
+    rate = SR_PER_1000_DEG2 * sum_x / n_total
+    if n_total < 2:
+        rate_se = 0.0
+    else:
+        # Clipped at 0: rounding can leave a tiny negative variance when every x is equal.
+        variance = max(sum_x2 - sum_x**2 / n_total, 0.0) / (n_total - 1)
+        rate_se = SR_PER_1000_DEG2 * math.sqrt(variance) / math.sqrt(n_total)
+    ess = sum_x**2 / sum_x2 if sum_x > 0 else 0.0
+    return rate, rate_se, ess
+
+
+def evaluate_strategy(
+    sample: ReducedSample,
+    strategy: Strategy,
+    rng: np.random.Generator,
+    *,
+    n_realisations: int = 4,
+    cuts: Cuts = Cuts(),
+    mag_shift: float = 0.0,
+    chunk_size: int = 5000,
+) -> StrategyResult:
+    """Rates, yields and Δt_disc of `strategy` for the class in `sample`.
+
+    Each realisation draws every kept system's phase in the strategy's cycle and the noise of every
+    epoch from `rng`. `mag_shift` makes the whole class fainter by that many magnitudes. Systems are
+    processed in chunks of at most `chunk_size`; the true flux, its noise and the epoch times of a
+    chunk are computed once and shared by its realisations. `sample` is only read.
+    """
+    n_kept, n_nights = sample.flux.shape[:2]
+    brightness = 10.0 ** (-0.4 * mag_shift)
+    # Per kept system, summed over realisations.
+    identified = np.zeros(n_kept)
+    spectroscopic = np.zeros(n_kept)
+    before_peak = np.zeros(n_kept)
+    dt_values, dt_weights = [], []
+    for start in range(0, n_kept, chunk_size):
+        chunk = slice(start, min(start + chunk_size, n_kept))
+        true_flux = np.multiply(sample.flux[chunk], brightness, dtype=float)
+        sigma = noise_sigma(true_flux, strategy.exposures)
+        nights = sample.night0[chunk, None] + np.arange(n_nights)
+        times = nights[:, :, None] + _NIGHT_FRACTION
+        for _ in range(n_realisations):
+            phase = rng.integers(0, PHASE_PERIOD, size=nights.shape[0])
+            seen = observed(strategy, nights, phase)
+            flux = rng.standard_normal(true_flux.shape)
+            flux *= sigma
+            flux += true_flux
+            flux[~seen] = np.nan
+            t_identify, m_peak_obs = identify_batch(
+                times, flux, np.where(seen, sigma, np.nan), sample.distmod_lens[chunk], cuts
+            )
+            hit = np.isfinite(t_identify)
+            dt = sample.t_peak[chunk] - t_identify  # NaN where not identified, which is never > 0
+            identified[chunk] += hit
+            spectroscopic[chunk] += np.where(hit, eps_spec(m_peak_obs, cuts), 0.0)
+            before_peak[chunk] += dt > 0
+            dt_values.append(dt[hit])
+            dt_weights.append(sample.weight[chunk][hit])
+
+    n_total = sample.n_total
+    rate, rate_se, ess = _rate(sample.weight, identified / n_realisations, n_total)
+    rate_spec, rate_spec_se, _ = _rate(sample.weight, spectroscopic / n_realisations, n_total)
+    rate_before_peak, rate_before_peak_se, _ = _rate(sample.weight, before_peak / n_realisations, n_total)
+    uses_budget = bool(strategy.is_kept())
+    area_1000_deg2 = strategy.area() / 1000.0 if uses_budget else math.nan  # NaN: no yield
+
+    dt_values = np.concatenate(dt_values) if dt_values else np.empty(0)
+    dt_weights = np.concatenate(dt_weights) / (n_total * n_realisations) if dt_weights else np.empty(0)
+    dt_q = [weighted_quantile(dt_values, dt_weights, q) for q in DT_QUANTILES]
+    dt_q_se = [weighted_quantile_se(dt_values, dt_weights, q, rng) for q in DT_QUANTILES]
+
+    return StrategyResult(
+        sn_class=sample.sn_class,
+        label=strategy.label(),
+        cadence=strategy.cadence,
+        exposures=strategy.exposures,
+        staggered=strategy.staggered,
+        area_deg2=strategy.area(),
+        budget_used=strategy.budget_used(),
+        uses_budget=uses_budget,
+        n_total=n_total,
+        rate=rate,
+        rate_se=rate_se,
+        rate_spec=rate_spec,
+        rate_spec_se=rate_spec_se,
+        rate_before_peak=rate_before_peak,
+        rate_before_peak_se=rate_before_peak_se,
+        ess=ess,
+        yield_per_year=rate * area_1000_deg2,
+        yield_spec_per_year=rate_spec * area_1000_deg2,
+        yield_before_peak_per_year=rate_before_peak * area_1000_deg2,
+        dt_q16=dt_q[0],
+        dt_q50=dt_q[1],
+        dt_q84=dt_q[2],
+        dt_q16_se=dt_q_se[0],
+        dt_q50_se=dt_q_se[1],
+        dt_q84_se=dt_q_se[2],
+        dt_values=dt_values,
+        dt_weights=dt_weights,
+    )
