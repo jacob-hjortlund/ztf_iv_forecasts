@@ -9,7 +9,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 def test_the_post_processing_imports_leave_out_the_simulation_libraries():
     code = (
         "import sys\n"
-        "import ztf_iv_forecasts.conditions, ztf_iv_forecasts.cosmology, ztf_iv_forecasts.reduced_io, ztf_iv_forecasts.noise, ztf_iv_forecasts.strategies, ztf_iv_forecasts.identify, ztf_iv_forecasts.rates\n"
+        "import ztf_iv_forecasts.conditions, ztf_iv_forecasts.cosmology, ztf_iv_forecasts.reduced_io, ztf_iv_forecasts.noise, ztf_iv_forecasts.strategies, ztf_iv_forecasts.identify, ztf_iv_forecasts.rates, ztf_iv_forecasts.report\n"
         "print(sorted(m for m in ('torch', 'caustics', 'lightcurvelynx', 'sncosmo') if m in sys.modules))\n"
     )
     env = os.environ | {"PYTHONPATH": str(SRC)}

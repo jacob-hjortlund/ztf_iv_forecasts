@@ -1,0 +1,252 @@
+"""The report table: every strategy of the chosen slices, evaluated for every supernova class and for
+the classes summed.
+
+``load_samples`` reads a directory of reduced tables (``<class>_seed<n>_reduced.parquet``, see
+``reduce.py``) into one ``ReducedSample`` per class, with all the rows of all its seeds.
+``build_table`` evaluates each distinct strategy once per class with ``evaluate_strategy`` and gives
+one row per slice, strategy and class: the slice's name and every field of ``StrategyResult`` except
+its three Δt_disc arrays. Each strategy also gets a row with ``sn_class == "all"``: its rates and
+yields are the sums over the classes and their errors the roots of the summed squares, ``ess`` is
+NaN, and its Δt_disc quantiles and their bootstrap errors come from the Δt_disc values of all the
+classes together, resampled by system.
+
+Run as ``python -m ztf_iv_forecasts.report``; it writes ``strategy_table.parquet``,
+``strategy_table.csv`` and ``report_meta.json``. Only numpy, pandas, pyarrow and the light modules
+are imported, so the report runs without the simulation stack.
+"""
+
+import argparse
+import json
+import logging
+import math
+import re
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import fields
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyarrow.parquet as pq
+
+from ztf_iv_forecasts.rates import (
+    DT_QUANTILES,
+    ReducedSample,
+    StrategyResult,
+    evaluate_strategy,
+    weighted_quantile,
+    weighted_quantile_se,
+)
+from ztf_iv_forecasts.reduced_io import load_reduced
+from ztf_iv_forecasts.strategies import named_slices, strategy_grid
+
+logger = logging.getLogger(__name__)
+
+_REDUCED_NAME = re.compile(r"(?P<sn_class>.+)_seed(?P<seed>\d+)_reduced\.parquet")
+_LEAD_TIME_ARRAYS = ("dt_values", "dt_weights", "dt_groups")
+COLUMNS = ["slice"] + [f.name for f in fields(StrategyResult) if f.name not in _LEAD_TIME_ARRAYS]
+_RATES = ("rate", "rate_spec", "rate_before_peak")
+_YIELDS = ("yield_per_year", "yield_spec_per_year", "yield_before_peak_per_year")
+_DT_COLUMNS = tuple(f"dt_q{round(100 * q)}" for q in DT_QUANTILES)  # dt_q16, dt_q50, dt_q84
+
+
+def _reduced_files(reduced_dir) -> dict[str, list[Path]]:
+    """The reduced files in `reduced_dir` by class, in order of class name, each class's in order of seed."""
+    by_class = {}
+    for path in Path(reduced_dir).glob("*_reduced.parquet"):
+        match = _REDUCED_NAME.fullmatch(path.name)
+        if match is None:
+            raise ValueError(f"{path} is not named <class>_seed<n>_reduced.parquet")
+        by_class.setdefault(match["sn_class"], []).append((int(match["seed"]), path))
+    return {sn_class: [path for _, path in sorted(files)] for sn_class, files in sorted(by_class.items())}
+
+
+def _check_complete(path) -> None:
+    """Raise ValueError if `path` records, as ``num_samples`` in its schema metadata, a number of
+    simulated systems other than its number of rows. A file without that record is accepted."""
+    metadata = pq.read_metadata(path)
+    recorded = (metadata.metadata or {}).get(b"num_samples")
+    if recorded is not None and (num_samples := json.loads(recorded)) != metadata.num_rows:
+        raise ValueError(
+            f"{path} has {metadata.num_rows} rows but records num_samples = {num_samples}: "
+            "it does not hold every simulated system of its run"
+        )
+
+
+def _load_class(paths) -> ReducedSample:
+    """The sample of one class's reduced files. Their concatenated frame is released on return."""
+    return ReducedSample.from_frame(load_reduced(paths))
+
+
+def load_samples(reduced_dir) -> dict[str, ReducedSample]:
+    """One sample per class from every ``*_reduced.parquet`` in `reduced_dir`, in order of class name.
+
+    Every row of every seed of a class goes into its sample, since a rate divides by the number of all
+    simulated systems. The classes are read one at a time, so only one class's frame is held at once.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the directory holds no reduced file.
+    ValueError
+        If a file is not named ``<class>_seed<n>_reduced.parquet``, if its number of rows differs from
+        the ``num_samples`` in its schema metadata, or if its rows are of another class than its name.
+    """
+    files = _reduced_files(reduced_dir)
+    if not files:
+        raise FileNotFoundError(f"no *_reduced.parquet file in {reduced_dir}")
+    for paths in files.values():
+        for path in paths:
+            _check_complete(path)
+    samples = {}
+    for sn_class, paths in files.items():
+        sample = _load_class(paths)
+        if sample.sn_class != sn_class:
+            raise ValueError(f"the files of class {sn_class} hold rows of class {sample.sn_class}: {paths}")
+        samples[sn_class] = sample
+        logger.info("%s: %d files, %d systems, %d kept", sn_class, len(paths), sample.n_total, len(sample.weight))
+    return samples
+
+
+def _row(result: StrategyResult) -> dict:
+    return {name: getattr(result, name) for name in COLUMNS[1:]}
+
+
+def _sum_over_classes(results, kept_counts, rng) -> dict:
+    """The ``sn_class == "all"`` row of one strategy from its per-class results.
+
+    `kept_counts` gives each class's number of kept systems: a class's ``dt_groups`` are offset by
+    those of the classes before it, so that systems of different classes never share a label.
+    """
+    row = _row(results[0])  # the strategy's fields; every field that depends on the class is set below
+    row["sn_class"] = "all"
+    row["n_total"] = sum(r.n_total for r in results)
+    for name in _RATES:
+        row[name] = sum(getattr(r, name) for r in results)
+        row[f"{name}_se"] = math.sqrt(sum(getattr(r, f"{name}_se") ** 2 for r in results))
+    for name in _YIELDS:  # NaN, like each class's, for a strategy that does not use the budget
+        row[name] = sum(getattr(r, name) for r in results)
+    row["ess"] = math.nan
+    offsets = np.cumsum([0, *kept_counts[:-1]])
+    values = np.concatenate([r.dt_values for r in results])
+    weights = np.concatenate([r.dt_weights for r in results])
+    groups = np.concatenate([r.dt_groups + offset for r, offset in zip(results, offsets)])
+    for name, q in zip(_DT_COLUMNS, DT_QUANTILES):
+        row[name] = weighted_quantile(values, weights, q)
+    for name, q in zip(_DT_COLUMNS, DT_QUANTILES):
+        row[f"{name}_se"] = weighted_quantile_se(values, weights, q, rng, groups=groups)
+    return row
+
+
+def _evaluate(strategy, seed_sequence, samples, classes, n_realisations, mag_shifts) -> list[dict]:
+    """The rows of one strategy: one per class, in the order of `classes`, then their sum.
+
+    Each class's generator is a child of `seed_sequence`, and the bootstrap of the sum uses one more.
+    """
+    *class_seeds, sum_seed = seed_sequence.spawn(len(classes) + 1)
+    results = [
+        evaluate_strategy(samples[sn_class], strategy, np.random.default_rng(class_seed),
+                          n_realisations=n_realisations, mag_shift=mag_shifts.get(sn_class, 0.0))
+        for sn_class, class_seed in zip(classes, class_seeds)
+    ]
+    kept_counts = [len(samples[sn_class].weight) for sn_class in classes]
+    rows = [_row(result) for result in results]
+    rows.append(_sum_over_classes(results, kept_counts, np.random.default_rng(sum_seed)))
+    logger.info("evaluated %s", strategy.label())
+    return rows
+
+
+def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_mag_shift=None) -> pd.DataFrame:
+    """One row per slice, strategy and class, and per slice and strategy a row for the classes summed.
+
+    `slices` maps a slice name to its list of strategies. A strategy in several slices is evaluated
+    once and gives the same rows in each. Each distinct strategy, in order of first appearance, gets
+    a child of ``SeedSequence(seed)`` and each class (in order of class name) a child of that, so the
+    table does not depend on `num_jobs`, the number of threads evaluating strategies; the threads
+    share the samples. `class_mag_shift` maps a class to the ``mag_shift`` of ``evaluate_strategy``.
+
+    Raises
+    ------
+    ValueError
+        If `samples` is empty, `num_jobs` is less than 1 or `class_mag_shift` names a class that has
+        no sample.
+    """
+    if not samples:
+        raise ValueError("no samples to evaluate")
+    if num_jobs < 1:
+        raise ValueError(f"num_jobs must be at least 1, got {num_jobs}")
+    mag_shifts = dict(class_mag_shift or {})
+    missing = sorted(set(mag_shifts) - set(samples))
+    if missing:
+        raise ValueError(f"class_mag_shift names classes without a sample: {missing} (the classes: {sorted(samples)})")
+    classes = sorted(samples)
+    strategies = list(dict.fromkeys(s for members in slices.values() for s in members))
+    seed_sequences = np.random.SeedSequence(seed).spawn(len(strategies))
+
+    def evaluate(strategy, seed_sequence):
+        return _evaluate(strategy, seed_sequence, samples, classes, n_realisations, mag_shifts)
+
+    if num_jobs > 1:
+        with ThreadPoolExecutor(max_workers=num_jobs) as pool:
+            rows = list(pool.map(evaluate, strategies, seed_sequences))
+    else:
+        rows = list(map(evaluate, strategies, seed_sequences))
+    rows_of = dict(zip(strategies, rows))
+    records = [{"slice": name, **row} for name, members in slices.items() for s in members for row in rows_of[s]]
+    return pd.DataFrame(records, columns=COLUMNS)
+
+
+def _class_mag_shift(text) -> tuple[str, float]:
+    sn_class, _, mag = text.partition("=")
+    try:
+        if not sn_class:
+            raise ValueError
+        return sn_class, float(mag)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected CLASS=MAG, got {text!r}") from None
+
+
+def main(argv=None):
+    available = named_slices()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--reduced", required=True, type=Path, help="directory of *_reduced.parquet files")
+    parser.add_argument("--out", required=True, type=Path, help="directory to write the table into")
+    parser.add_argument("--seed", required=True, type=int)
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--slices", nargs="+", choices=list(available),
+                       help="named slices, evaluated in the order of these choices (default: all)")
+    which.add_argument("--full-grid", action="store_true", help="every strategy of the grid, as the slice 'grid'")
+    parser.add_argument("--n-realisations", type=int, default=4)
+    parser.add_argument("--num-jobs", type=int, default=1, help="threads evaluating strategies")
+    parser.add_argument("--class-mag-shift", type=_class_mag_shift, action="append", default=[], metavar="CLASS=MAG",
+                        help="make a class fainter by MAG magnitudes; repeatable")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+    if args.full_grid:
+        slices = {"grid": strategy_grid()}
+    else:
+        chosen = args.slices or list(available)
+        slices = {name: strategies for name, strategies in available.items() if name in chosen}
+    mag_shifts = dict(args.class_mag_shift)
+    samples = load_samples(args.reduced)
+    table = build_table(samples, slices, seed=args.seed, n_realisations=args.n_realisations,
+                        num_jobs=args.num_jobs, class_mag_shift=mag_shifts)
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    table.to_parquet(args.out / "strategy_table.parquet", index=False)
+    table.to_csv(args.out / "strategy_table.csv", index=False)
+    meta = {
+        **vars(args),
+        "reduced": str(args.reduced),
+        "out": str(args.out),
+        "slices": list(slices),
+        "class_mag_shift": mag_shifts,
+        "classes": list(samples),
+        "rows_per_class": {sn_class: sample.n_total for sn_class, sample in samples.items()},
+    }
+    (args.out / "report_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    print(args.out)
+
+
+if __name__ == "__main__":
+    main()
