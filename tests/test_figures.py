@@ -47,3 +47,29 @@ def test_the_command_writes_all_three(tmp_path):
     main(["--table", str(tmp_path / "strategy_table.parquet"), "--out", str(tmp_path / "figs")])
     assert sorted(p.name for p in (tmp_path / "figs").iterdir()) == [
         "area_depth.pdf", "common_cadence.pdf", "filter_importance.pdf"]
+
+
+def _subsets():
+    table = _table(1.0)
+    common = table[table["slice"] == "common"]
+    one_filter = table[table["slice"] == "one_filter"]
+    area_depth = table[table["slice"] == "area_depth"]
+    return {
+        "only_cadence_only": table[table["slice"] == "cadence_only"],
+        "only_common": common,
+        "neither": table[table["slice"] == "one_filter"],
+        "empty": table.iloc[:0],
+        "common_shared_only": common[~common["staggered"]],
+        "one_filter_without_one_exposure_count": one_filter[one_filter["exposures"].map(lambda e: 3 not in e)],
+        "one_filter_without_the_baseline": one_filter[one_filter["label"] != "g1x/3 r1x/3 i1x/3 shared"],
+        "area_depth_with_one_cadence": area_depth[area_depth["cadence"].map(lambda c: c[0] == 2)],
+    }
+
+
+@pytest.mark.parametrize("name", list(_subsets()))
+def test_every_figure_is_written_for_any_subset_of_slices(tmp_path, recwarn, name):
+    table = _subsets()[name]
+    for plot, file in ((plot_common_cadence, "a.pdf"), (plot_filter_importance, "b.pdf"), (plot_area_depth, "c.pdf")):
+        plot(table, tmp_path / file)
+        assert (tmp_path / file).stat().st_size > 1000
+    assert [str(w.message) for w in recwarn] == []

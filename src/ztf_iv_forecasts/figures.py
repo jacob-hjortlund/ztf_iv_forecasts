@@ -67,6 +67,8 @@ def plot_common_cadence(table, out_path):
         _no_data(top, "cadence_only")
     for staggered in (False, True):
         rows = _mode_rows(cadence_only, staggered)
+        if rows.empty:
+            continue
         x = rows["cadence"].map(lambda c: c[0]).to_numpy()
         for label, rate, _, color in series:
             _errorbar(top, x, rows[rate].to_numpy(), rows[f"{rate}_se"].to_numpy(), color=color,
@@ -81,6 +83,8 @@ def plot_common_cadence(table, out_path):
     top_of_data = 0.0
     for staggered in (False, True):
         rows = _mode_rows(common, staggered)
+        if rows.empty:
+            continue
         x = rows["cadence"].map(lambda c: c[0]).to_numpy()
         scale = rows["area_deg2"].to_numpy() / 1000.0
         for label, rate, yld, color in series:
@@ -108,10 +112,12 @@ def plot_common_cadence(table, out_path):
     bottom.set_ylabel("lead time before peak (days)\n(negative: identified after peak)")
     bottom.set_xlabel("cadence (nights between visits, all filters)")
     bottom.set_xticks(CADENCES)
-    handles, labels = top.get_legend_handles_labels()
-    if handles:  # one legend for the two upper panels, which draw the same four lines
-        fig.legend(handles, labels, loc="outside upper center", ncols=2, fontsize=8)
-    if bottom.has_data():
+    for ax in (top, middle):  # one legend for the two upper panels, which draw the same lines
+        handles, labels = ax.get_legend_handles_labels()
+        if handles:
+            fig.legend(handles, labels, loc="outside upper center", ncols=2, fontsize=8)
+            break
+    if bottom.get_legend_handles_labels()[0]:
         bottom.legend(fontsize=8, loc="upper right")
     _finish(fig, out_path)
 
