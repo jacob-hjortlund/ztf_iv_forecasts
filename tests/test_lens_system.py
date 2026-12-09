@@ -1,0 +1,68 @@
+import numpy as np
+import pytest
+
+from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
+from lightcurvelynx.models.caustics_lens_system import CausticsStrongLensSystem
+from ztf_iv_forecasts.lens_system import FlaggedCausticsStrongLensSystem, build_lens_nodes
+
+
+def _nodes(**kwargs):
+    zs = NumpyRandomFunc("uniform", low=0.3, high=1.5, outputs=["redshift"], node_label="source_z")
+    return build_lens_nodes(zs.redshift, **kwargs)
+
+
+def test_sigma_draws_respect_the_tilt():
+    rng = np.random.default_rng(0)
+    tilted = _nodes(tilt_sigma=True).sigma.sample_parameters(num_samples=20000, rng_info=rng)["sigma"]["sigma_vd"]
+    plain = _nodes(tilt_sigma=False).sigma.sample_parameters(num_samples=20000, rng_info=rng)["sigma"]["sigma_vd"]
+    assert tilted.min() >= 50.0 and tilted.max() <= 400.0
+    assert tilted.mean() == pytest.approx(185.0, abs=3.0)
+    assert plain.mean() == pytest.approx(101.4, abs=2.0)
+
+
+@pytest.mark.slow
+def test_population_draws_are_valid_lens_systems():
+    state = _nodes().system.sample_parameters(num_samples=5, rng_info=np.random.default_rng(1))
+    s = state["system"]
+    assert not s["failed"].any() and np.all(s["area"] > 0)
+    assert np.all((s["num_images"] >= 2) & (s["num_images"] <= 5))
+    assert s["macro_magnifications"].shape == (5, 5)
+    assert np.all(state["lens_z"]["lens_redshift"] < state["source_z"]["redshift"])
+    assert np.all(state["mesh"]["min_img_sep"] <= 1e-2)
+
+
+@pytest.mark.slow
+def test_round_lens_cross_section_is_the_einstein_disc():
+    import caustics
+    from ztf_iv_forecasts.cosmology import caustics_cosmology
+    cosmo = caustics_cosmology()
+    lens = caustics.SinglePlane(cosmology=cosmo, name="lens", lenses=[
+        caustics.SIE(cosmology=cosmo, name="sie", x0=0.0, y0=0.0, s=0.0),
+        caustics.ExternalShear(cosmology=cosmo, name="shear", x0=0.0, y0=0.0)])
+    system = FlaggedCausticsStrongLensSystem(
+        lens, z_s=1.0, fov=5.0, init_res=32, min_img_sep=1e-2, max_images=5, node_label="system",
+        lens_parameters={"lens.z_l": 0.3, "sie.q": 0.999, "sie.phi": 0.0, "sie.Rein": 1.0,
+                         "shear.gamma_1": 0.0, "shear.gamma_2": 0.0})
+    area = system.sample_parameters(num_samples=1, rng_info=np.random.default_rng(2))["system"]["area"]
+    assert area == pytest.approx(np.pi, rel=0.03)
+
+
+@pytest.mark.slow
+def test_a_solver_failure_is_flagged_and_leaves_other_systems_unchanged(monkeypatch):
+    clean = _nodes().system.sample_parameters(num_samples=3, rng_info=np.random.default_rng(3))["system"]
+    original, calls = CausticsStrongLensSystem._solve_system, {"n": 0}
+
+    def flaky(self, lens, values, rng, device, system_index):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("system 1: the mesh did not close")
+        return original(self, lens, values, rng, device, system_index)
+
+    monkeypatch.setattr(CausticsStrongLensSystem, "_solve_system", flaky)
+    got = _nodes().system.sample_parameters(num_samples=3, rng_info=np.random.default_rng(3))["system"]
+    assert got["failed"].tolist() == [False, True, False]
+    assert got["num_images"][1] == 0 and np.all(got["macro_magnifications"][1] == 0.0)
+    assert np.isnan(got["area"][1]) and np.all(np.isnan(got["time_delays"][1]))
+    for i in (0, 2):
+        assert got["area"][i] == clean["area"][i]
+        np.testing.assert_array_equal(got["macro_magnifications"][i], clean["macro_magnifications"][i])
