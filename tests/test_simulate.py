@@ -61,19 +61,26 @@ def test_a_package_that_its_repository_does_not_track_has_no_commit(tmp_path):
 
 
 def test_a_run_uses_the_class_stream_and_writes_its_metadata_last(tmp_path, monkeypatch):
-    seen = {}
+    seen, events = {}, []
 
     def fake_simulate(model, num_samples, survey, **kwargs):
         seen.update(kwargs)
+        events.append("simulate")
         assert not (tmp_path / "Ia_seed4_meta.json").exists()
         kwargs["output_file_path"].write_text("x")
         return kwargs["output_file_path"]
 
+    def recorded_metadata(*args, **kwargs):
+        events.append("metadata")                                     # the code's state is read before the run
+        return run_metadata(*args, **kwargs)
+
     monkeypatch.setattr(simulate, "simulate_lightcurves", fake_simulate)
+    monkeypatch.setattr(simulate, "run_metadata", recorded_metadata)
     monkeypatch.delenv("PYTHONPATH", raising=False)                  # run() sets it for the workers
     paths = run("Ia", 10, 4, tmp_path, num_jobs=3, batch_size=2, z_max=0.8)
     assert paths == [tmp_path / "Ia_seed4.parquet"]
     assert seen["rng"].bit_generator.state == run_rng("Ia", 4).bit_generator.state
+    assert events == ["metadata", "simulate"]
     meta = json.loads((tmp_path / "Ia_seed4_meta.json").read_text())
     assert (meta["num_jobs"], meta["batch_size"], meta["effective_batch_size"], meta["class_index"]) == (3, 2, 2, 0)
 

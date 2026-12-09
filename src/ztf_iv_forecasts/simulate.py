@@ -137,8 +137,9 @@ def run(
 
     The dust maps, the arguments and the setup are all checked before the output directory is
     created or any earlier file of this class and seed is removed, so a bad call leaves earlier
-    output alone. The metadata file ``{sn_class}_seed{seed}_meta.json`` is written last, after the
-    simulation succeeded. Returns the paths of the simulation output.
+    output alone. The metadata file ``{sn_class}_seed{seed}_meta.json`` is built before the
+    simulation, so it records the code that ran, and written last, after the simulation succeeded.
+    Returns the paths of the simulation output.
     """
     check_dustmaps()
     if sn_class not in SN_CLASSES:
@@ -151,6 +152,7 @@ def run(
         raise ValueError(f"num_jobs must be at least 1, got {num_jobs}.")
     rng = run_rng(sn_class, seed)
     setup = build_setup(sn_class, z_max=z_max, tilt_sigma=tilt_sigma)
+    meta = run_metadata(setup.settings, num_samples=num_samples, seed=seed, num_jobs=num_jobs, batch_size=batch_size)
 
     out_dir = Path(out_dir)
     stem = f"{sn_class}_seed{seed}"
@@ -176,7 +178,6 @@ def run(
     )
     paths = [Path(result)] if isinstance(result, (str, Path)) else [Path(p) for p in result]
 
-    meta = run_metadata(setup.settings, num_samples=num_samples, seed=seed, num_jobs=num_jobs, batch_size=batch_size)
     (out_dir / f"{stem}_meta.json").write_text(json.dumps(meta, indent=2))
     return paths
 
