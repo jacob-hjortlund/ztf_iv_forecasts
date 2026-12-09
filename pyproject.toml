@@ -8,6 +8,10 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 markers = ["slow: calls the caustics lens solver or runs a simulation"]
 filterwarnings = [
-    # Raised inside caustics (cosmology/FlatLambdaCDM.py: scipy hyp2f1 on a torch tensor). Not ours to fix.
-    "ignore:__array_wrap__ must accept context and return_scalar arguments:DeprecationWarning",
+    # Raised in caustics.cosmology.FlatLambdaCDM (scipy hyp2f1 on a torch tensor). Not ours to fix.
+    'ignore:__array_wrap__ must accept context and return_scalar arguments:DeprecationWarning:caustics\.cosmology\.FlatLambdaCDM$',
+    # Raised in torch.jit._script, 18 times on the first lens solve in a process: torch's forward-mode
+    # AD (used by caustics' forward_raytrace) lazily imports torch/_decomp/decompositions_for_jvp.py,
+    # which calls torch.jit.script at import. Not ours to fix.
+    'ignore:`torch.jit.script` is deprecated:DeprecationWarning:torch\.jit\._script$',
 ]

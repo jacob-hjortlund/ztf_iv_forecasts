@@ -10,7 +10,7 @@ from functools import cache
 import numpy as np
 from astropy import units as u
 from astropy.constants import c
-from scipy.integrate import quad
+from scipy.integrate import cumulative_trapezoid, quad
 from scipy.special import gamma as gamma_function
 
 from ztf_iv_forecasts.cosmology import COSMO
@@ -29,6 +29,7 @@ MIN_IMG_SEP_MAX = 1e-2
 
 REDSHIFT_GRID = np.linspace(0.0, 3.0, 150_001)
 COMOVING_DISTANCE_GRID = COSMO.comoving_distance(REDSHIFT_GRID).to_value(u.Mpc)
+SIGMA_GRID = np.linspace(SIGMA_MIN, SIGMA_MAX, 20_001)
 
 _C_KM_S = c.to_value(u.km / u.s)
 _RAD_TO_ARCSEC = u.rad.to(u.arcsec)
@@ -52,6 +53,22 @@ def vdf_tilted(sigma_vd):
     """The velocity dispersion function weighted by sigma^4."""
     sigma_vd = np.asarray(sigma_vd, dtype=float)
     return vdf(sigma_vd) * sigma_vd**4
+
+
+@cache
+def _sigma_cdf(tilted: bool) -> np.ndarray:
+    """CDF on SIGMA_GRID of vdf_tilted (if tilted) or vdf, normalised on the lens range."""
+    pdf = vdf_tilted(SIGMA_GRID) if tilted else vdf(SIGMA_GRID)
+    cdf = cumulative_trapezoid(pdf, SIGMA_GRID, initial=0.0)
+    return cdf / cdf[-1]
+
+
+def sigma_from_quantile(sigma_quantile, *, tilted):
+    """Velocity dispersion in km/s at a quantile of vdf_tilted (if tilted) or vdf on the lens range."""
+    quantile = np.asarray(sigma_quantile, dtype=float)
+    if np.any(~np.isfinite(quantile)) or np.any((quantile < 0.0) | (quantile > 1.0)):
+        raise ValueError("sigma_quantile must be finite and in [0, 1].")
+    return np.interp(quantile, _sigma_cdf(bool(tilted)), SIGMA_GRID)
 
 
 @cache

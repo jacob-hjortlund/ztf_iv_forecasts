@@ -4,27 +4,26 @@ Node labels and output names are an interface: later stages read parameters as
 ``"<node_label>.<output>"``.
 """
 
+import logging
 from dataclasses import dataclass
 
 import caustics
 import numpy as np
 from lightcurvelynx.base_models import FunctionNode, ParameterizedNode
 from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
-from lightcurvelynx.math_nodes.scipy_random import SamplePDF
 from lightcurvelynx.models.caustics_lens_system import CausticsStrongLensSystem
 
 from ztf_iv_forecasts.cosmology import caustics_cosmology
 from ztf_iv_forecasts.lens_population import (
-    SIGMA_MAX,
-    SIGMA_MIN,
     axis_ratio_from_quantile,
     einstein_radius_arcsec,
     lens_redshift_from_volume_quantile,
     mesh_settings,
     shear_from_quantiles,
-    vdf,
-    vdf_tilted,
+    sigma_from_quantile,
 )
+
+logger = logging.getLogger(__name__)
 
 # Outputs of CausticsStrongLensSystem with one entry per image.
 _PER_IMAGE_OUTPUTS = (
@@ -44,7 +43,8 @@ class FlaggedCausticsStrongLensSystem(CausticsStrongLensSystem):
     A ``RuntimeError`` from one system (the mesh did not close, no strong-lensing region,
     too few or too many images, ...) no longer aborts the batch: that system gets
     ``failed = True``, ``num_images = 0``, ``n_draws = 0``, zero magnifications and NaN
-    for every other output. A ``ValueError`` still propagates, since it marks a bad input.
+    for every other output, and the error is logged at WARNING level with the system's
+    index. A ``ValueError`` still propagates, since it marks a bad input.
     Each system's random seed is drawn before any system is solved, so a failure leaves
     the other systems' draws unchanged.
     """
@@ -52,10 +52,11 @@ class FlaggedCausticsStrongLensSystem(CausticsStrongLensSystem):
     OUTPUTS = CausticsStrongLensSystem.OUTPUTS + ("failed",)
 
     def _solve_system(self, lens, values, rng, device, system_index):
-        """Solve one system as the parent does, returning a failed row on a ``RuntimeError``."""
+        """Solve one system as the parent does; log a ``RuntimeError`` and return a failed row."""
         try:
             row = super()._solve_system(lens, values, rng, device, system_index)
-        except RuntimeError:
+        except RuntimeError as err:
+            logger.warning("Lens system %d failed and is flagged: %s", system_index, err)
             return self._failed_row()
         row["failed"] = False
         return row
@@ -116,9 +117,11 @@ def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True) -> LensNodes:
         outputs=["lens_redshift"],
         node_label="lens_z",
     )
-    sigma = SamplePDF(
-        vdf_tilted if tilt_sigma else vdf,
-        domain=(SIGMA_MIN, SIGMA_MAX),
+    sigma_quantile = _uniform("sigma_quantile", "sigma_quantile")
+    sigma = FunctionNode(
+        sigma_from_quantile,
+        fixed_params={"tilted": tilt_sigma},
+        sigma_quantile=sigma_quantile.sigma_quantile,
         outputs=["sigma_vd"],
         node_label="sigma",
     )

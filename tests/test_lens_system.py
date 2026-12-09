@@ -20,6 +20,19 @@ def test_sigma_draws_respect_the_tilt():
     assert plain.mean() == pytest.approx(101.4, abs=2.0)
 
 
+def test_the_lens_graph_survives_pickling_without_warnings():
+    import warnings
+    import cloudpickle
+    # Built outside the block: constructing the caustics cosmology raises the upstream
+    # DeprecationWarning that pyproject.toml filters; the pickling round trip itself must be clean.
+    system = _nodes().system
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        clone = cloudpickle.loads(cloudpickle.dumps(system))
+    sigma = _nodes().sigma.sample_parameters(num_samples=5, rng_info=np.random.default_rng(0))["sigma"]["sigma_vd"]
+    assert clone is not None and sigma.shape == (5,)
+
+
 @pytest.mark.slow
 def test_population_draws_are_valid_lens_systems():
     state = _nodes().system.sample_parameters(num_samples=5, rng_info=np.random.default_rng(1))
@@ -48,7 +61,7 @@ def test_round_lens_cross_section_is_the_einstein_disc():
 
 
 @pytest.mark.slow
-def test_a_solver_failure_is_flagged_and_leaves_other_systems_unchanged(monkeypatch):
+def test_a_solver_failure_is_flagged_and_leaves_other_systems_unchanged(monkeypatch, caplog):
     clean = _nodes().system.sample_parameters(num_samples=3, rng_info=np.random.default_rng(3))["system"]
     original, calls = CausticsStrongLensSystem._solve_system, {"n": 0}
 
@@ -61,6 +74,7 @@ def test_a_solver_failure_is_flagged_and_leaves_other_systems_unchanged(monkeypa
     monkeypatch.setattr(CausticsStrongLensSystem, "_solve_system", flaky)
     got = _nodes().system.sample_parameters(num_samples=3, rng_info=np.random.default_rng(3))["system"]
     assert got["failed"].tolist() == [False, True, False]
+    assert "the mesh did not close" in caplog.text
     assert got["num_images"][1] == 0 and np.all(got["macro_magnifications"][1] == 0.0)
     assert np.isnan(got["area"][1]) and np.all(np.isnan(got["time_delays"][1]))
     for i in (0, 2):

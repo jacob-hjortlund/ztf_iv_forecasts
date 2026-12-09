@@ -58,3 +58,16 @@ def test_mesh_follows_the_einstein_radius():
     fov, sep = lp.mesh_settings(np.array([0.1, 1.0, 2.0]))
     assert fov == pytest.approx([0.5, 5.0, 10.0])
     assert sep == pytest.approx([1e-3, 1e-2, 1e-2])
+
+
+def test_sigma_from_quantile_follows_the_velocity_dispersion_function():
+    u = (np.arange(200_000) + 0.5) / 200_000
+    plain, tilted = lp.sigma_from_quantile(u, tilted=False), lp.sigma_from_quantile(u, tilted=True)
+    for s in (plain, tilted):
+        assert s.min() >= 50.0 and s.max() <= 400.0 and np.all(np.diff(s) >= 0)
+    assert lp.sigma_from_quantile(np.array([0.0]), tilted=False)[0] == pytest.approx(50.0, abs=0.01)
+    assert plain.mean() == pytest.approx(101.4, abs=0.2) and tilted.mean() == pytest.approx(185.0, abs=0.5)
+    assert np.mean(plain < 100.0) == pytest.approx(0.586, abs=0.003)
+    assert np.mean((plain >= 100.0) & (plain < 150.0)) == pytest.approx(0.280, abs=0.003)
+    assert np.mean(tilted < 100.0) == pytest.approx(0.072, abs=0.003)
+    assert np.mean((tilted >= 150.0) & (tilted < 200.0)) == pytest.approx(0.314, abs=0.003)
