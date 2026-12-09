@@ -166,7 +166,10 @@ class TemplateSetModel(SEDModel):
     * distmod - Distance modulus (mag).
 
     The templates are evaluated at their default amplitude, so a template's own flux scale plus
-    ``mag_shift`` sets its absolute magnitude. Negative flux densities are set to zero.
+    ``mag_shift`` sets its absolute magnitude. A template's spectrum is emitted as it is, negative
+    flux densities included: the templates are built to reproduce band photometry with them, and
+    setting them to zero would add light that is not there (up to about 0.5 mag in a band for a
+    few templates). The lensed model clips the band fluxes it returns at zero instead.
 
     Parameters
     ----------
@@ -221,7 +224,8 @@ class TemplateSetModel(SEDModel):
         return self._selected_source(graph_state).maxphase()
 
     def compute_sed(self, times, wavelengths, graph_state, **kwargs):
-        """Effect-free rest-frame flux densities (nJy), a len(times) x len(wavelengths) matrix.
+        """Effect-free rest-frame flux densities (nJy), a len(times) x len(wavelengths) matrix, negative
+        where the template is.
 
         Parameters
         ----------
@@ -236,14 +240,13 @@ class TemplateSetModel(SEDModel):
         source = self._selected_source(graph_state)
         model_flam = source.flux(times - params["t0"], wavelengths)
         model_flam = model_flam * 10.0 ** (-0.4 * (params["distmod"] + params["mag_shift"]))
-        model_fnu = flam_to_fnu(
+        return flam_to_fnu(
             model_flam,
             wavelengths,
             wave_unit=u.AA,
             flam_unit=_FLAM_UNIT,
             fnu_unit=u.nJy,
         )
-        return np.clip(model_fnu, 0.0, None)
 
 
 def build_cc_source(sn_class, *, redshift, t0, ra, dec):

@@ -37,15 +37,13 @@ def stretch_from_draws(redshift, u_population, u_mode, gauss):
     return mean + sd * np.asarray(gauss)
 
 
-class NonNegativeSncosmoModel(SncosmoWrapperModel):
-    """An sncosmo model whose negative flux densities, which are unphysical, are set to zero."""
-
-    def compute_sed(self, times, wavelengths, graph_state=None, **kwargs):
-        return np.clip(super().compute_sed(times, wavelengths, graph_state, **kwargs), 0.0, None)
-
-
 def build_snia_source(*, redshift, t0, ra, dec):
-    """Wire the SN Ia population into a SALT3 model as lightcurvelynx nodes."""
+    """Wire the SN Ia population into a SALT3 model as lightcurvelynx nodes.
+
+    The model emits SALT3's spectrum as it is, negative flux densities included: like the
+    templates, SALT3 is built to reproduce band photometry with them. The lensed model clips the
+    band fluxes it returns at zero instead.
+    """
     u_population = NumpyRandomFunc("uniform", low=0.0, high=1.0, outputs=["u"], node_label="stretch_u_population")
     u_mode = NumpyRandomFunc("uniform", low=0.0, high=1.0, outputs=["u"], node_label="stretch_u_mode")
     gauss = NumpyRandomFunc("normal", loc=0.0, scale=1.0, outputs=["g"], node_label="stretch_gauss")
@@ -74,7 +72,7 @@ def build_snia_source(*, redshift, t0, ra, dec):
     x0 = X0FromDistMod(
         distmod, stretch.x1, colour.c, alpha=0.161, beta=3.05, m_abs=m_abs.m_abs, node_label="x0"
     )
-    return NonNegativeSncosmoModel(
+    return SncosmoWrapperModel(
         "salt3",
         t0=t0,
         x0=x0,

@@ -8,6 +8,7 @@ from lightcurvelynx.noise_models.base_noise_models import ConstantFluxNoiseModel
 from lightcurvelynx.obstable.location_free_obstable import LocationFreeObsTable
 from lightcurvelynx.simulate import simulate_lightcurves
 from lightcurvelynx.survey_info import SurveyInfo
+from ztf_iv_forecasts.sources_ia import build_snia_source
 from ztf_iv_forecasts.unresolved import UnresolvedStrongLensModel
 
 T0 = 100.0
@@ -55,6 +56,46 @@ def test_padding_beyond_num_images_is_ignored():
 def test_a_system_without_images_has_no_flux():
     sed = _sed(_lensed([0.0, 0.0], [np.nan, np.nan], 0))
     assert np.all(sed == 0.0)
+
+
+class _SignedSource(LinearTimeModel):
+    """flux = 10 + 2 * max(0, t - t0) - 20, flat in wavelength: negative before t0 + 5; NaN at t = 140."""
+
+    def compute_sed(self, times, wavelengths, graph_state, **kwargs):
+        sed = super().compute_sed(times, wavelengths, graph_state, **kwargs) - 20.0
+        sed[np.asarray(times) == 140.0] = np.nan
+        return sed
+
+
+def _one_image(source):
+    return UnresolvedStrongLensModel(source, macro_magnifications=[1.0], time_delays=[0.0], num_images=1,
+                                     node_label="lensed")
+
+
+def _bandfluxes(model, times, band, state):
+    return np.ravel(model.evaluate_bandfluxes(PassbandGroup.from_preset("ZTF"), times, np.full(len(times), band), state))
+
+
+def test_band_fluxes_are_clipped_at_zero_but_not_the_spectrum():
+    source = _SignedSource(linear_base=10.0, linear_scale=2.0, t0=T0, ra=10.0, dec=-30.0, redshift=0.0,
+                           node_label="source")
+    lensed = _one_image(source)
+    state = lensed.sample_parameters(num_samples=1)
+    raw, got = _bandfluxes(source, TIMES, "r", state), _bandfluxes(lensed, TIMES, "r", state)
+    assert (raw < 0.0).any() and (raw > 0.0).any() and np.isnan(raw[-1])
+    assert np.array_equal(got, np.where(raw < 0.0, 0.0, raw), equal_nan=True)      # NaN stays NaN
+    assert np.nanmin(lensed.evaluate_sed(TIMES, WAVES, state)) < 0.0
+
+
+def test_a_negative_salt3_band_flux_is_clipped_and_the_others_are_unchanged():
+    source = build_snia_source(redshift=2.0, t0=60100.0, ra=150.0, dec=20.0)
+    lensed = _one_image(source)
+    state = lensed.sample_parameters(num_samples=1, rng_info=np.random.default_rng(3))
+    times = 60100.0 + np.linspace(-80.0, 400.0, 25)        # the second is SALT3's first phase, -20 rest-frame days
+    for band in "gri":
+        raw, got = _bandfluxes(source, times, band, state), _bandfluxes(lensed, times, band, state)
+        assert raw.min() < 0.0
+        assert np.array_equal(got, np.where(raw < 0.0, 0.0, raw))
 
 
 @pytest.mark.slow

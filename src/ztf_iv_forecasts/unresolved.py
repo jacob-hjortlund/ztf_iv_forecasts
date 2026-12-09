@@ -31,6 +31,11 @@ class UnresolvedStrongLensModel(MultiObjectModel):
     Delays are used as given, so the source's ``t0`` is the arrival time of an image with zero
     delay. A system with ``num_images == 0`` has no flux.
 
+    The band fluxes this model returns are clipped at zero (NaN stays NaN), so noise-free band
+    fluxes are never negative. Its spectrum (``evaluate_sed``) is not clipped: the sources emit
+    their templates' spectra as they are, negative flux densities included, since the templates
+    reproduce band photometry only when integrated with them.
+
     Notes
     -----
     * The source applies its own redshift (and its own effects); this model does not apply it
@@ -148,7 +153,9 @@ class UnresolvedStrongLensModel(MultiObjectModel):
         Returns
         -------
         bandfluxes : numpy.ndarray
-            A length T array of band fluxes (in nJy).
+            A length T array of band fluxes (in nJy), clipped at zero; NaN stays NaN.
         """
         # MultiObjectModel disables this path, so use the SEDModel integration directly.
-        return SEDModel._evaluate_bandfluxes_single(self, passband_group, times, filters, state)
+        bandfluxes = SEDModel._evaluate_bandfluxes_single(self, passband_group, times, filters, state)
+        # The integrated spectrum can be slightly negative where a template is; np.clip keeps NaN.
+        return np.clip(bandfluxes, 0.0, None)

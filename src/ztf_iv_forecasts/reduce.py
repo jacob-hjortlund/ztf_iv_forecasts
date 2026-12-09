@@ -22,8 +22,8 @@ The columns of the reduced table:
   that peaks inside the window and whose decline is cut is not flagged; ``t0``, ``z_source``,
   ``max_delay`` and the window in the run's metadata allow any other criterion later.
 - ``night0`` and ``flux_<f>``: for a kept system, the integer MJD of the first night and the
-  nightly noise-free flux (nJy, NaN where a night has no epoch in that filter); -1 and empty
-  otherwise.
+  nightly noise-free flux (nJy, never negative since the lensed model clips its band fluxes at
+  zero; NaN where a night has no epoch in that filter); -1 and empty otherwise.
 - ``image_mu``, ``image_delay``, ``image_x``, ``image_y``: one entry per image, in arrival order,
   of the magnification, the delay (days, 0 for the first image) and the position (arcsec, east
   and north of the lens); empty for a failed system.

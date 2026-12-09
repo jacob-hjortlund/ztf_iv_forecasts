@@ -1,8 +1,10 @@
+import astropy.units as u
 import numpy as np
 import pytest
 import sncosmo
 
 from lightcurvelynx.astro_utils.passbands import PassbandGroup
+from lightcurvelynx.astro_utils.unit_utils import flam_to_fnu
 from ztf_iv_forecasts.sources_ia import build_snia_source, snia_rate, stretch_from_draws, young_fraction
 
 
@@ -51,17 +53,21 @@ def test_a_source_beyond_the_model_wavelength_range_stays_finite():
     state = src.sample_parameters(num_samples=1, rng_info=np.random.default_rng(3))
     times = 60100.0 + np.linspace(-80.0, 400.0, 25)
     for band in "gri":
-        flux = _bandflux(src, times, band, state)
-        assert np.all(np.isfinite(flux)) and np.all(flux >= 0.0)
+        # The source's band flux may dip below zero where SALT3 does (at -20 rest-frame days here);
+        # the lensed model clips band fluxes at zero, see test_unresolved.py.
+        assert np.all(np.isfinite(_bandflux(src, times, band, state)))
 
 
-def test_negative_salt3_flux_densities_are_clipped():
+def test_negative_salt3_flux_densities_are_kept():
     src = build_snia_source(redshift=1e-6, t0=0.0, ra=150.0, dec=20.0)
     state = src.sample_parameters(num_samples=1, rng_info=np.random.default_rng(4))
     times, waves = np.array([-19.5, -15.0, 0.0, 30.0]), np.linspace(2100.0, 9000.0, 700)
     raw = sncosmo.Model("salt3")
     p = state["source"]
     raw.set(z=1e-6, t0=0.0, x0=p["x0"], x1=p["x1"], c=p["c"])
-    assert raw.flux(times, waves).min() < 0.0            # the bare model does go negative
+    want = flam_to_fnu(raw.flux(times, waves), waves, wave_unit=u.AA,
+                       flam_unit=u.erg / u.s / u.cm**2 / u.AA, fnu_unit=u.nJy)
+    assert want.min() < 0.0                              # the model does go negative
     sed = src.evaluate_sed(times, waves, state)
-    assert np.all(np.isfinite(sed)) and sed.min() == 0.0 and sed.max() > 0.0
+    assert np.all(sed[want < 0.0] < 0.0)
+    np.testing.assert_allclose(sed, want, rtol=1e-9, atol=1e-9 * np.abs(want).max())
