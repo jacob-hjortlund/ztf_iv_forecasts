@@ -22,6 +22,7 @@ def test_sigma_draws_respect_the_tilt():
     assert plain.mean() == pytest.approx(101.4, abs=2.0)
 
 
+@pytest.mark.slow
 def test_the_lens_graph_survives_pickling_without_warnings():
     import warnings
     import cloudpickle
@@ -31,8 +32,10 @@ def test_the_lens_graph_survives_pickling_without_warnings():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         clone = cloudpickle.loads(cloudpickle.dumps(system))
-    sigma = _nodes().sigma.sample_parameters(num_samples=5, rng_info=np.random.default_rng(0))["sigma"]["sigma_vd"]
-    assert clone is not None and sigma.shape == (5,)
+    got = clone.sample_parameters(num_samples=1, rng_info=np.random.default_rng(0))
+    want = system.sample_parameters(num_samples=1, rng_info=np.random.default_rng(0))
+    assert not got["system"]["failed"] and got["system"]["num_images"] >= 2
+    assert got["sigma"]["sigma_vd"] == want["sigma"]["sigma_vd"] and got["system"]["area"] == want["system"]["area"]
 
 
 @pytest.mark.slow

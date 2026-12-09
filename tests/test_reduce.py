@@ -7,6 +7,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from lightcurvelynx.models.caustics_lens_system import CausticsStrongLensSystem
 
 from ztf_iv_forecasts import reduce as rd
 from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share
@@ -59,6 +60,27 @@ def test_a_run_reduces_to_one_row_per_system(tmp_path):
         for name in ("image_mu", "image_delay", "image_x", "image_y"):
             assert len(row[name]) == row["num_images"] >= 2 and np.all(np.isfinite(row[name]))
         assert row["image_delay"][0] == 0.0 and row["image_mu"].sum() == pytest.approx(row["mu_total"])
+
+
+@pytest.mark.slow
+def test_a_failed_system_goes_through_the_whole_chain(tmp_path, monkeypatch):
+    original, calls = CausticsStrongLensSystem._solve_system, {"n": 0}
+
+    def flaky(self, lens, values, rng, device, system_index):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ValueError("a solver failure")
+        return original(self, lens, values, rng, device, system_index)
+
+    monkeypatch.setattr(CausticsStrongLensSystem, "_solve_system", flaky)
+    run("Ia", 3, 2, tmp_path, num_jobs=1, z_max=0.8)
+    df = rd.load_reduced([rd.reduce_run(tmp_path, "Ia", 2)])
+    assert len(df) == 3 and df["failed"].tolist() == [False, True, False]
+    failed = df.iloc[1]
+    assert failed["weight"] == 0.0 and not failed["kept"] and failed["num_images"] == 0
+    for name in ("flux_g", "flux_r", "flux_i", "image_mu", "image_delay", "image_x", "image_y"):
+        assert len(failed[name]) == 0
+    assert (df.loc[[0, 2], "num_images"] >= 2).all()
 
 
 SETTINGS = {"sn_class": "Ia", "z_min": 0.01, "z_max": 2.0, "tilt_sigma": True}

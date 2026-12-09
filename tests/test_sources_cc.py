@@ -1,8 +1,10 @@
+import astropy.units as u
 import numpy as np
 import pytest
 import sncosmo
 
 from lightcurvelynx.astro_utils.passbands import PassbandGroup
+from lightcurvelynx.astro_utils.unit_utils import fnu_to_flam
 from ztf_iv_forecasts import sources_cc as cc
 from ztf_iv_forecasts.cosmology import COSMO
 
@@ -68,6 +70,29 @@ def test_light_curve_matches_sncosmo_before_host_dust():
     for band in "gri":
         want = model.bandflux("ztf" + band, times, zp=31.4, zpsys="ab")
         assert _bandflux(src, times, band, state) == pytest.approx(want, rel=0.01)
+
+
+@pytest.mark.parametrize("sn_class", ["II", "Ib"])
+def test_the_source_emits_the_peak_absolute_magnitude_its_parameters_give(sn_class):
+    """The peak rest-frame Bessell R (Vega) absolute magnitude of the light the assembled source emits,
+    host dust included, against the template's calibrated peak plus its sampled offset plus A_R."""
+    src = cc.build_cc_source(sn_class, redshift=0.1, t0=60100.0, ra=150.0, dec=20.0)
+    src.set_apply_redshift(False)         # rest-frame light, so its magnitude minus distmod is absolute
+    calibration = cc.calibrate_class(sn_class)
+    band = sncosmo.get_bandpass("bessellr")
+    wave = np.arange(band.minwave() - 100.0, band.maxwave() + 101.0, 10.0)
+    flam_unit = u.erg / u.s / u.cm**2 / u.AA
+    rng = np.random.default_rng(4)
+    for _ in range(4):
+        state = src.sample_parameters(num_samples=1, rng_info=rng)
+        phase = np.arange(src.minphase(state), src.maxphase(state), 0.25)
+        flam = fnu_to_flam(src.evaluate_sed(60100.0 + phase, wave, state), wave, wave_unit=u.AA,
+                           fnu_unit=u.nJy, flam_unit=flam_unit)
+        peak = sncosmo.TimeSeriesSource(phase, wave, flam).peakmag("bessellr", "vega")
+        template = cc.templates_for_class(sn_class)[int(state["source"]["template_index"])]
+        expected = (cc.native_peak_mag(template) + calibration.offset + state["smear"]["smear_draw"]
+                    + cc.R_EXTINCTION_COEFF * state["host_av"]["av"])
+        assert peak - state["source"]["distmod"] == pytest.approx(expected, abs=0.03)
 
 
 def test_host_dust_dims_the_source():
