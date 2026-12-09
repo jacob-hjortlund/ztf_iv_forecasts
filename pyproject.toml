@@ -7,3 +7,7 @@ requires-python = ">=3.11"
 pythonpath = ["src"]
 testpaths = ["tests"]
 markers = ["slow: calls the caustics lens solver or runs a simulation"]
+filterwarnings = [
+    # Raised inside caustics (cosmology/FlatLambdaCDM.py: scipy hyp2f1 on a torch tensor). Not ours to fix.
+    "ignore:__array_wrap__ must accept context and return_scalar arguments:DeprecationWarning",
+]
