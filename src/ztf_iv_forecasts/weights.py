@@ -2,12 +2,12 @@
 
 import numpy as np
 
+from ztf_iv_forecasts.conditions import SR_PER_1000_DEG2  # noqa: F401 (re-exported)
 from ztf_iv_forecasts.cosmology import H70_SCALE, dvc_dz_per_sr, vc_per_sr
 from ztf_iv_forecasts.lens_population import mean_sigma4, n_lens
 from ztf_iv_forecasts.sources_cc import CC_CLASSES, cc_rate
 from ztf_iv_forecasts.sources_ia import snia_rate
 
-SR_PER_1000_DEG2 = 1000 * (np.pi / 180) ** 2
 ARCSEC2_TO_SR = (np.pi / 180 / 3600) ** 2
 
 

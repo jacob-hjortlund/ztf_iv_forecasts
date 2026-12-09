@@ -8,14 +8,12 @@ from pathlib import Path
 
 import nested_pandas as npd
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ztf_iv_forecasts.conditions import AB_ZP_NJY, DEPTH_5SIGMA, FILTERS, MAX_EXPOSURES
-from ztf_iv_forecasts.model import SN_CLASSES
+from ztf_iv_forecasts.conditions import AB_ZP_NJY, DEPTH_5SIGMA, FILTERS, MAX_EXPOSURES, NIGHT_FRACTION, SN_CLASSES
+from ztf_iv_forecasts.reduced_io import load_reduced  # noqa: F401 (re-exported)
 from ztf_iv_forecasts.simulate import part_files
-from ztf_iv_forecasts.survey import NIGHT_FRACTION
 from ztf_iv_forecasts.weights import rate_weight
 
 FAINT_MARGIN_MAG = 1.5
@@ -197,11 +195,6 @@ def reduce_run(run_dir, sn_class, seed, *, faint_margin_mag=FAINT_MARGIN_MAG) ->
             writer.write_table(pa.Table.from_pylist(rows, schema=_SCHEMA))
     partial.replace(out)
     return out
-
-
-def load_reduced(paths) -> pd.DataFrame:
-    """The concatenation of reduced files, in the order given."""
-    return pd.concat([pd.read_parquet(path) for path in paths], ignore_index=True)
 
 
 def main(argv=None):

@@ -1,7 +1,6 @@
 """Single cosmology for population sampling, distances and caustics lensing."""
 
 import astropy.units as u
-import caustics
 import numpy as np
 from astropy.cosmology import FlatLambdaCDM, default_cosmology
 
@@ -27,8 +26,14 @@ def distmod(z):
     return np.asarray(COSMO.distmod(z).to_value(u.mag))
 
 
-def caustics_cosmology(name: str = "cosmo") -> caustics.FlatLambdaCDM:
-    """The same flat LambdaCDM as COSMO, as a caustics cosmology."""
+def caustics_cosmology(name: str = "cosmo"):
+    """The same flat LambdaCDM as COSMO, as a ``caustics.FlatLambdaCDM``.
+
+    caustics (and with it torch) is imported here, not at the top, so that the distances above
+    can be used without them.
+    """
+    import caustics
+
     return caustics.FlatLambdaCDM(
         h0=COSMO.h,
         critical_density_0=COSMO.critical_density0.to_value(u.Msun / u.Mpc**3),

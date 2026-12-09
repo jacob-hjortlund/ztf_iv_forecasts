@@ -9,14 +9,13 @@ from dataclasses import dataclass
 from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
 from lightcurvelynx.survey_info import SurveyInfo
 
+from ztf_iv_forecasts.conditions import SN_CLASSES
 from ztf_iv_forecasts.lens_system import build_lens_nodes
 from ztf_iv_forecasts.sky import SkyPositionSampler, milky_way_dust
-from ztf_iv_forecasts.sources_cc import CC_CLASSES, build_cc_source
+from ztf_iv_forecasts.sources_cc import build_cc_source
 from ztf_iv_forecasts.sources_ia import build_snia_source
 from ztf_iv_forecasts.survey import N_NIGHTS, REST_WINDOW, T0_MAX, T0_MIN, nightly_survey
 from ztf_iv_forecasts.unresolved import UnresolvedStrongLensModel
-
-SN_CLASSES = ("Ia",) + CC_CLASSES
 
 # Range of source redshifts.
 Z_MIN = 0.01

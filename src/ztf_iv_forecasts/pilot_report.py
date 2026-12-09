@@ -6,9 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ztf_iv_forecasts.model import SN_CLASSES
-from ztf_iv_forecasts.reduce import load_reduced
-from ztf_iv_forecasts.weights import SR_PER_1000_DEG2
+from ztf_iv_forecasts.conditions import SN_CLASSES, SR_PER_1000_DEG2
+from ztf_iv_forecasts.reduced_io import load_reduced
 
 FAILURE_GATE = 0.01
 COMPARISON_CLASS = "Ia"

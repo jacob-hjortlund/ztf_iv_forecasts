@@ -17,9 +17,8 @@ from lightcurvelynx.models.physical_model import SEDModel
 from lightcurvelynx.utils.extrapolate import LinearDecay, ZeroPadding
 from scipy.integrate import quad
 
+from ztf_iv_forecasts.conditions import CC_CLASSES
 from ztf_iv_forecasts.cosmology import COSMO
-
-CC_CLASSES = ("II", "IIb", "IIn", "Ib", "Ic", "Ic-BL")
 
 # Shivvers et al. 2017 class percentages, as tabulated by Vincenzi et al. 2019.
 _SHIVVERS_PERCENT = {"II": 64.9, "IIb": 10.9, "IIn": 4.7, "Ib": 10.8, "Ic": 7.5, "Ic-BL": 1.1}

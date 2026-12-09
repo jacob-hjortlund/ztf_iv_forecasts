@@ -6,12 +6,10 @@ from lightcurvelynx.noise_models.base_noise_models import ConstantFluxNoiseModel
 from lightcurvelynx.obstable.location_free_obstable import LocationFreeObsTable
 from lightcurvelynx.survey_info import SurveyInfo
 
-from ztf_iv_forecasts.conditions import FILTERS
+from ztf_iv_forecasts.conditions import FILTERS, NIGHT_FRACTION
 
 MJD_START = 60000.0
 N_NIGHTS = 1300
-# The time of each filter's epoch within a night, in days.
-NIGHT_FRACTION = {"g": 0.30, "r": 0.32, "i": 0.34}
 
 # Range of supernova reference times: one year.
 T0_MIN = 60200.0
