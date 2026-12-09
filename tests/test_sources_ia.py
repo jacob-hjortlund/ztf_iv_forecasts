@@ -53,3 +53,15 @@ def test_a_source_beyond_the_model_wavelength_range_stays_finite():
     for band in "gri":
         flux = _bandflux(src, times, band, state)
         assert np.all(np.isfinite(flux)) and np.all(flux >= 0.0)
+
+
+def test_negative_salt3_flux_densities_are_clipped():
+    src = build_snia_source(redshift=1e-6, t0=0.0, ra=150.0, dec=20.0)
+    state = src.sample_parameters(num_samples=1, rng_info=np.random.default_rng(4))
+    times, waves = np.array([-19.5, -15.0, 0.0, 30.0]), np.linspace(2100.0, 9000.0, 700)
+    raw = sncosmo.Model("salt3")
+    p = state["source"]
+    raw.set(z=1e-6, t0=0.0, x0=p["x0"], x1=p["x1"], c=p["c"])
+    assert raw.flux(times, waves).min() < 0.0            # the bare model does go negative
+    sed = src.evaluate_sed(times, waves, state)
+    assert np.all(np.isfinite(sed)) and sed.min() == 0.0 and sed.max() > 0.0
