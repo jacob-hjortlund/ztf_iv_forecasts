@@ -1,0 +1,137 @@
+import json
+
+import nested_pandas as npd
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from ztf_iv_forecasts import reduce as rd
+from ztf_iv_forecasts.simulate import run
+
+
+def test_dense_light_curve_aligns_filters_on_nights():
+    mjd = np.array([60010.30, 60010.32, 60011.30, 60011.34, 60012.32])
+    night0, flux = rd.dense_light_curve(mjd, np.array(["g", "r", "g", "i", "r"]), np.array([1.0, 2.0, 3.0, 4.0, 5.0]))
+    assert night0 == 60010 and flux.shape == (3, 3) and flux.dtype == np.float32
+    want = np.array([[1.0, 2.0, np.nan], [3.0, np.nan, 4.0], [np.nan, 5.0, np.nan]])
+    np.testing.assert_array_equal(flux, want.astype(np.float32))
+
+
+def test_peak_time_is_refined_between_nights():
+    nights = np.arange(40.0)
+    flux = np.full((40, 3), np.nan, dtype=np.float32)
+    flux[:, 1] = 1000.0 - 2.0 * (nights + 0.32 - 20.75) ** 2      # r peaks at night 20.75 after night0
+    flux[:, 0] = 100.0
+    assert rd.peak_time(60000, flux) == pytest.approx(60020.75, abs=0.01)
+    assert np.isnan(rd.peak_time(60000, np.zeros((5, 3), dtype=np.float32)))
+
+
+def test_peak_mags_and_the_faint_cut():
+    flux = np.zeros((4, 3), dtype=np.float32)
+    flux[2, 0] = 10 ** (-0.4 * (21.0 - 31.4))
+    mags = rd.peak_mags(flux)
+    assert mags[0] == pytest.approx(21.0, abs=1e-3) and np.isinf(mags[1]) and np.isinf(mags[2])
+    deepest_g = 20.88 + 1.25 * np.log10(4)
+    assert rd.is_kept(np.array([deepest_g + 1.49, np.inf, np.inf]))
+    assert not rd.is_kept(np.array([deepest_g + 1.51, np.inf, np.inf]))
+    assert not rd.is_kept(np.array([np.inf, np.inf, np.inf]))
+
+
+@pytest.mark.slow
+def test_a_run_reduces_to_one_row_per_system(tmp_path):
+    run("Ia", 6, 5, tmp_path, num_jobs=2, batch_size=3, z_max=0.6)
+    df = rd.load_reduced([rd.reduce_run(tmp_path, "Ia", 5)])
+    assert len(df) == 6 and df["sample_id"].tolist() == list(range(6))
+    assert (df["sn_class"] == "Ia").all() and (df["seed"] == 5).all()
+    assert np.all(df["weight"] >= 0) and np.all(np.isfinite(df["weight_sis"])) and (df["template_index"] == -1).all()
+    for _, row in df.iterrows():
+        if row["kept"]:
+            n = len(row["flux_g"])
+            assert n == len(row["flux_r"]) == len(row["flux_i"]) > 50 and row["night0"] > 60000
+            assert row["night0"] <= row["t_peak"] <= row["night0"] + n
+        else:
+            assert len(row["flux_g"]) == 0 and row["night0"] == -1
+        assert isinstance(row["window_truncated"], (bool, np.bool_))
+
+
+SETTINGS = {"sn_class": "Ia", "z_min": 0.01, "z_max": 2.0, "tilt_sigma": True}
+
+
+def _system(*, failed, area, num_images, delays, peak_flux):
+    """Parameters and a nightly g, r, i light curve (MJD 60250-60450) peaking at t0 = 60300."""
+    params = {"source_z.redshift": 0.5, "lens_z.lens_redshift": 0.2, "sigma.sigma_vd": 250.0,
+              "einstein_radius.Rein": 1.0, "axis_ratio.q": 0.7, "shear.gamma": 0.03,
+              "system.num_images": num_images, "system.macro_magnifications": np.array([2.0, 0.5, 0.0, 0.0, 0.0]) * (num_images > 0),
+              "system.time_delays": np.array(delays), "system.area": area, "system.failed": failed,
+              "sky.ra": 150.0, "sky.dec": 20.0, "mw_ebv.ebv": 0.02, "explosion.t0": 60300.0,
+              "stretch.x1": 0.1, "colour.c": 0.0}
+    nights = np.arange(60250.0, 60450.0)
+    shape = np.clip(1.0 - np.abs(nights - 60300.0) / 30.0, 0.0, None) * peak_flux
+    mjd = np.concatenate([nights + 0.30, nights + 0.32, nights + 0.34])
+    return params, mjd, np.repeat(["g", "r", "i"], len(nights)), np.tile(shape, 3)
+
+
+def test_a_failed_system_keeps_a_row_but_no_weight_or_flux():
+    row = rd.reduce_row(*_system(failed=True, area=np.nan, num_images=0, delays=[np.nan] * 5, peak_flux=0.0), SETTINGS)
+    assert row["failed"] and not row["kept"] and row["weight"] == 0.0 and np.isfinite(row["weight_sis"])
+    assert row["mu_total"] == 0.0 and row["max_delay"] == 0.0 and len(row["flux_g"]) == 0
+    assert np.isnan(row["t_peak"]) and not row["window_truncated"]
+
+
+def test_a_late_image_marks_the_window_as_truncated():
+    late = rd.reduce_row(*_system(failed=False, area=1.0, num_images=2, delays=[0.0, 400.0, np.nan, np.nan, np.nan],
+                                  peak_flux=1e6), SETTINGS)
+    near = rd.reduce_row(*_system(failed=False, area=1.0, num_images=2, delays=[0.0, 20.0, np.nan, np.nan, np.nan],
+                                  peak_flux=1e6), SETTINGS)
+    assert late["window_truncated"] and not near["window_truncated"]
+    assert late["kept"] and late["weight"] > 0.0 and late["mu_total"] == 2.5 and late["max_delay"] == 400.0
+    assert late["night0"] == 60250 and len(late["flux_r"]) == 200
+    assert late["t_peak"] == pytest.approx(60300.3, abs=0.05)
+    assert late["template_index"] == -1 and late["x1"] == 0.1 and np.isnan(late["host_av"])
+
+
+NEAR = [0.0, 20.0, np.nan, np.nan, np.nan]
+
+
+def test_core_collapse_parameters_are_read_when_present():
+    params, mjd, filters, flux = _system(failed=False, area=1.0, num_images=2, delays=NEAR, peak_flux=1e6)
+    del params["stretch.x1"], params["colour.c"]
+    params |= {"template.template_index": 7, "host_av.av": 0.4, "mag_shift.mag_shift": -0.2}
+    row = rd.reduce_row(params, mjd, filters, flux, SETTINGS | {"sn_class": "II"})
+    assert row["sn_class"] == "II" and row["weight"] > 0.0
+    assert row["template_index"] == 7 and row["host_av"] == 0.4 and row["mag_shift"] == -0.2
+    assert np.isnan(row["x1"]) and np.isnan(row["c"])
+
+
+def _write_run(run_dir, seed, parts):
+    """A small simulation output for one run: one file per list of source redshifts in ``parts``."""
+    stem = f"Ia_seed{seed}"
+    names = [f"{stem}.parquet"] if len(parts) == 1 else [f"{stem}_part{i}.parquet" for i in range(len(parts))]
+    for name, redshifts in zip(names, parts):
+        rows, curves = [], []
+        for i, z in enumerate(redshifts):
+            params, mjd, filters, flux = _system(failed=False, area=1.0, num_images=2, delays=NEAR, peak_flux=1e6)
+            rows.append(params | {"source_z.redshift": z})
+            curves.append(pd.DataFrame({"mjd": mjd, "filter": filters, "flux_perfect": flux}, index=[i] * len(mjd)))
+        frame = npd.NestedFrame({"params": rows}).join_nested(pd.concat(curves), "lightcurve")
+        frame.to_parquet(run_dir / name)
+    (run_dir / f"{stem}_meta.json").write_text(json.dumps(SETTINGS | {"seed": seed}))
+
+
+def test_the_command_reduces_one_run_and_deletes_only_its_parts(tmp_path):
+    _write_run(tmp_path, 1, [[0.1, 0.2], [0.3]])
+    _write_run(tmp_path, 10, [[0.4]])
+    rd.main(["--run-dir", str(tmp_path), "--sn-class", "Ia", "--seed", "1", "--delete-parts"])
+    reduced = tmp_path / "Ia_seed1_reduced.parquet"
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        ["Ia_seed1_meta.json", reduced.name, "Ia_seed10.parquet", "Ia_seed10_meta.json"])
+    schema = pq.read_schema(reduced)
+    assert all(schema.field(f"flux_{f}").type == pa.list_(pa.float32()) for f in "gri")
+    df = rd.load_reduced([reduced])
+    assert df["sample_id"].tolist() == [0, 1, 2] and df["z_source"].tolist() == [0.1, 0.2, 0.3]
+    assert df["kept"].all() and all(len(f) == 200 for f in df["flux_i"])
+    with pytest.raises(FileNotFoundError):                 # the parts are gone; the reduced file is not replaced
+        rd.reduce_run(tmp_path, "Ia", 1)
+    assert len(rd.load_reduced([reduced])) == 3
