@@ -1,0 +1,95 @@
+"""The simulation model for one supernova class: source, sky, Milky Way dust and lens wired together.
+
+Node labels and output names are an interface: later stages read parameters as
+``"<node_label>.<output>"``.
+"""
+
+from dataclasses import dataclass
+
+from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
+from lightcurvelynx.survey_info import SurveyInfo
+
+from ztf_iv_forecasts.lens_system import build_lens_nodes
+from ztf_iv_forecasts.sky import SkyPositionSampler, milky_way_dust
+from ztf_iv_forecasts.sources_cc import CC_CLASSES, build_cc_source
+from ztf_iv_forecasts.sources_ia import build_snia_source
+from ztf_iv_forecasts.survey import N_NIGHTS, REST_WINDOW, T0_MAX, T0_MIN, nightly_survey
+from ztf_iv_forecasts.unresolved import UnresolvedStrongLensModel
+
+SN_CLASSES = ("Ia",) + CC_CLASSES
+
+# Range of source redshifts.
+Z_MIN = 0.01
+Z_MAX_DEFAULT = 2.0
+
+
+@dataclass
+class SimulationSetup:
+    """What ``simulate_lightcurves`` needs for one class, and the settings that produced it."""
+
+    model: UnresolvedStrongLensModel
+    survey: SurveyInfo
+    rest_window: tuple[float, float]
+    settings: dict
+
+
+def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NIGHTS) -> SimulationSetup:
+    """Build the lensed model, the survey and the rest-frame window for one supernova class.
+
+    The Milky Way dust is an observer-frame effect on the ``lensed`` model, so it dims the
+    summed flux of the images after any host dust in the source.
+
+    Parameters
+    ----------
+    sn_class : str
+        One of ``SN_CLASSES``.
+    z_max : float, optional
+        Upper limit of the uniform source redshift. Default: ``Z_MAX_DEFAULT``.
+    tilt_sigma : bool, optional
+        Draw lens velocity dispersions from the sigma^4-weighted function. Default: True.
+    n_nights : int, optional
+        Number of nights in the observation table. Default: ``N_NIGHTS``.
+
+    Returns
+    -------
+    SimulationSetup
+        The model, survey, rest-frame window and settings.
+
+    Raises
+    ------
+    ValueError
+        If ``sn_class`` is not one of ``SN_CLASSES``.
+    """
+    if sn_class not in SN_CLASSES:
+        raise ValueError(f"Unknown supernova class {sn_class!r}; expected one of {SN_CLASSES}.")
+
+    source_z = NumpyRandomFunc("uniform", low=Z_MIN, high=z_max, outputs=["redshift"], node_label="source_z")
+    explosion = NumpyRandomFunc("uniform", low=T0_MIN, high=T0_MAX, outputs=["t0"], node_label="explosion")
+    sky = SkyPositionSampler(node_label="sky")
+    source_params = {"redshift": source_z.redshift, "t0": explosion.t0, "ra": sky.ra, "dec": sky.dec}
+    if sn_class == "Ia":
+        source = build_snia_source(**source_params)
+    else:
+        source = build_cc_source(sn_class, **source_params)
+
+    lens = build_lens_nodes(source_z.redshift, tilt_sigma=tilt_sigma)
+    lensed = UnresolvedStrongLensModel(
+        source,
+        macro_magnifications=lens.system.macro_magnifications,
+        time_delays=lens.system.time_delays,
+        num_images=lens.system.num_images,
+        node_label="lensed",
+    )
+    _, mw_dust = milky_way_dust(sky.ra, sky.dec)
+    lensed.add_effect(mw_dust)
+
+    rest_window = REST_WINDOW[sn_class]
+    settings = {
+        "sn_class": sn_class,
+        "z_min": Z_MIN,
+        "z_max": z_max,
+        "tilt_sigma": tilt_sigma,
+        "n_nights": n_nights,
+        "rest_window": rest_window,
+    }
+    return SimulationSetup(model=lensed, survey=nightly_survey(n_nights), rest_window=rest_window, settings=settings)

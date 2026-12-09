@@ -1,0 +1,64 @@
+import cloudpickle
+import numpy as np
+import pytest
+
+from lightcurvelynx.simulate import simulate_lightcurves
+from ztf_iv_forecasts.model import SN_CLASSES, build_setup
+
+KEYS = ["source_z.redshift", "explosion.t0", "sky.ra", "sky.dec", "mw_ebv.ebv", "lens_z.lens_redshift",
+        "sigma.sigma_vd", "axis_ratio.q", "shear.gamma", "einstein_radius.Rein", "system.area",
+        "system.failed", "system.num_images", "system.macro_magnifications", "system.time_delays"]
+
+
+def test_classes_and_settings():
+    assert SN_CLASSES == ("Ia", "II", "IIb", "IIn", "Ib", "Ic", "Ic-BL")
+    setup = build_setup("Ia", z_max=1.2, tilt_sigma=False, n_nights=900)
+    assert setup.settings == {"sn_class": "Ia", "z_min": 0.01, "z_max": 1.2, "tilt_sigma": False,
+                              "n_nights": 900, "rest_window": (-25.0, 110.0)}
+    with pytest.raises(ValueError):
+        build_setup("Ibn")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("sn_class,extra", [("Ia", ["stretch.x1", "colour.c"]),
+                                           ("IIn", ["template.template_index", "host_av.av", "mag_shift.mag_shift"])])
+def test_a_class_simulates_end_to_end(sn_class, extra):
+    setup = build_setup(sn_class, z_max=0.8)
+    res = simulate_lightcurves(setup.model, 3, setup.survey, rest_time_window_offset=setup.rest_window,
+                               rng=np.random.default_rng(0), progress_bar=False)
+    assert len(res) == 3
+    for _, row in res.iterrows():
+        params = row["params"]
+        assert all(key in params for key in KEYS + extra)
+        flux = np.asarray(row["lightcurve"]["flux_perfect"], dtype=float)
+        assert len(flux) > 100 and np.all(np.isfinite(flux)) and np.all(flux >= 0.0) and flux.max() > 0.0
+        assert set(np.asarray(row["lightcurve"]["filter"], dtype=str)) == {"g", "r", "i"}
+        assert params["lens_z.lens_redshift"] < params["source_z.redshift"]
+
+
+@pytest.mark.slow
+def test_milky_way_dust_dims_the_summed_flux():
+    setup = build_setup("IIn", z_max=0.3)
+    state = setup.model.sample_parameters(num_samples=1, rng_info=np.random.default_rng(5))
+    assert not state["system"]["failed"]
+    times = state["explosion"]["t0"] + np.array([5.0, 20.0, 40.0])
+
+    def flux(band):
+        return np.ravel(setup.model.evaluate_bandfluxes(setup.survey.passbands, times, np.full(3, band), state))
+
+    dusty = {band: flux(band) for band in "gri"}
+    setup.model.obs_frame_effects.clear()
+    clean = {band: flux(band) for band in "gri"}
+    ebv = state["mw_ebv"]["ebv"]
+    a = {band: -2.5 * np.log10(dusty[band] / clean[band]) for band in "gri"}
+    assert np.all(clean["g"] > 0.0) and ebv > 0.0
+    assert np.all(a["g"] > a["r"]) and np.all(a["r"] > a["i"]) and np.all(a["i"] > 0.0)
+    assert np.median(a["g"]) / ebv == pytest.approx(3.7, abs=0.4)
+
+
+@pytest.mark.slow
+def test_the_model_survives_pickling_to_a_worker():
+    setup = build_setup("Ia")
+    clone = cloudpickle.loads(cloudpickle.dumps(setup.model))
+    state = clone.sample_parameters(num_samples=2, rng_info=np.random.default_rng(1))
+    assert state["system"]["area"].shape == (2,)
