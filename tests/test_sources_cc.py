@@ -1,0 +1,91 @@
+import numpy as np
+import pytest
+import sncosmo
+
+from lightcurvelynx.astro_utils.passbands import PassbandGroup
+from ztf_iv_forecasts import sources_cc as cc
+from ztf_iv_forecasts.cosmology import COSMO
+
+
+def _bandflux(src, times, band, state):
+    return np.ravel(src.evaluate_bandfluxes(PassbandGroup.from_preset("ZTF"), times, np.full(len(times), band), state))
+
+
+def test_fractions_and_rate():
+    assert sum(cc.CC_FRACTIONS.values()) == pytest.approx(1.0)
+    assert cc.CC_FRACTIONS["II"] == pytest.approx(0.6496, abs=1e-4)
+    total = sum(cc.cc_rate(np.array([0.0, 1.0]), k) for k in cc.CC_CLASSES)
+    assert total == pytest.approx([1.01e5, 1.01e5 * 5.792], rel=1e-3)
+
+
+def test_template_sets():
+    counts = {k: len(cc.templates_for_class(k)) for k in cc.CC_CLASSES}
+    assert counts == {"II": 22, "IIb": 11, "IIn": 6, "Ib": 13, "Ic": 7, "Ic-BL": 6}
+    assert "v19-1999dn-corr" in cc.templates_for_class("Ib")
+    assert all("1987a" not in name for k in cc.CC_CLASSES for name in cc.templates_for_class(k))
+
+
+def test_host_dust_distribution():
+    u = (np.arange(200_000) + 0.5) / 200_000
+    av = cc.host_av_from_quantile(u)
+    assert av.min() >= 0.0 and av.max() <= 3.0
+    assert np.median(av) == pytest.approx(0.496, abs=0.005)
+    assert av.mean() == pytest.approx(0.671, abs=0.005)
+    assert cc.R_EXTINCTION_COEFF == pytest.approx(0.822, abs=0.003)
+
+
+def test_outlier_templates_are_corrected():
+    assert cc.native_peak_mag("v19-1993j-corr") == pytest.approx(-13.14 - 2.23, abs=0.02)
+    assert cc.native_peak_mag("v19-2011bm-corr") == pytest.approx(-13.92 - 3.30, abs=0.02)
+
+
+@pytest.mark.parametrize("sn_class", cc.CC_CLASSES)
+def test_calibration_reproduces_the_luminosity_function(sn_class):
+    cal = cc.calibrate_class(sn_class)
+    assert cal.matched
+    rng = np.random.default_rng(0)
+    n = 400_000
+    names = cc.templates_for_class(sn_class)
+    native = np.array([cc.native_peak_mag(t) for t in names])[rng.integers(0, len(names), n)]
+    peak = native + cal.offset + rng.normal(0.0, cal.smear, n) \
+        + cc.R_EXTINCTION_COEFF * cc.host_av_from_quantile(rng.uniform(size=n))
+    mean, rms = cc.LF_TARGETS[sn_class]
+    assert peak.mean() == pytest.approx(mean, abs=0.02)
+    assert peak.std() == pytest.approx(rms, abs=0.03)
+
+
+def test_light_curve_matches_sncosmo_before_host_dust():
+    src = cc.build_cc_source("IIn", redshift=0.2, t0=60100.0, ra=150.0, dec=20.0)
+    state = src.sample_parameters(num_samples=1, rng_info=np.random.default_rng(1))
+    p = state["source"]
+    name = cc.templates_for_class("IIn")[int(p["template_index"])]
+    model = sncosmo.Model(name)
+    model.set(z=0.2, t0=60100.0)
+    model.set_source_peakabsmag(sncosmo.get_source(name).peakmag("bessellr", "vega") + p["mag_shift"],
+                                "bessellr", "vega", cosmo=COSMO)
+    times = 60100.0 + np.array([0.0, 15.0, 40.0])
+    src.rest_frame_effects.clear()        # compare the bare template; dust is tested separately
+    for band in "gri":
+        want = model.bandflux("ztf" + band, times, zp=31.4, zpsys="ab")
+        assert _bandflux(src, times, band, state) == pytest.approx(want, rel=0.01)
+
+
+def test_host_dust_dims_the_source():
+    src = cc.build_cc_source("II", redshift=0.1, t0=60100.0, ra=150.0, dec=20.0)
+    state = src.sample_parameters(num_samples=1, rng_info=np.random.default_rng(2))
+    assert len(src.rest_frame_effects) == 1 and state["host_ebv"]["ebv"] == pytest.approx(state["host_av"]["av"] / 3.1)
+    dusty = _bandflux(src, np.array([60110.0]), "g", state)[0]
+    src.rest_frame_effects.clear()
+    assert 0.0 < dusty <= _bandflux(src, np.array([60110.0]), "g", state)[0]
+
+
+@pytest.mark.parametrize("sn_class", cc.CC_CLASSES)
+def test_a_source_beyond_the_template_wavelength_range_stays_finite(sn_class):
+    src = cc.build_cc_source(sn_class, redshift=2.0, t0=60100.0, ra=150.0, dec=20.0)
+    state = src.sample_parameters(num_samples=1, rng_info=np.random.default_rng(3))
+    times = 60100.0 + np.linspace(-200.0, 900.0, 25)
+    for band in "gri":
+        flux = _bandflux(src, times, band, state)
+        assert np.all(np.isfinite(flux)) and np.all(flux >= 0.0)
+    # The templates' own flux densities dip below zero in places; the source clips them at zero.
+    assert src.evaluate_sed(times, np.linspace(3300.0, 32900.0, 2961), state).min() >= 0.0
