@@ -215,6 +215,14 @@ table or deletes any part: if a part is missing it stops with an error, and that
 simulated again (`OVERWRITE=1`). A task killed while deleting the parts is found already
 reduced when resubmitted, and its leftover parts are removed.
 
+A task whose reduction exited with status 3 (its failed systems carry more than 1% of the
+summed `weight_sis`; see section 6) must not simply be resubmitted: a run is deterministic, so
+the same class, seed and number of CPUs fail the same systems again. Its table is written and
+its parts are deleted. Find the cause first, in the task's log: the reduction's line
+`<class>_seed<seed>: <k> of <n> systems failed, carrying <share> of the summed weight_sis`, and
+the simulation's message for each failed system,
+`Lens system <i> failed and is flagged: <type>: <message>`.
+
 ## 6. Collect the results
 
 The reduced files are `<OUT_DIR>/<class>_seed<seed>_reduced.parquet`, with the run's
@@ -242,9 +250,11 @@ A production table is trustworthy when all of these hold:
    ```bash
    python - <<'PY'
    import json, pathlib
-   metas = [json.loads(p.read_text()) for p in pathlib.Path("<runs>").glob("*_meta.json")]
-   for key in sorted(metas[0]):
-       values = {json.dumps(m.get(key)) for m in metas}
+   metas = [json.loads(p.read_text()) for p in sorted(pathlib.Path("<runs>").glob("*_meta.json"))]
+   if not metas:
+       raise SystemExit("no *_meta.json file in <runs>")
+   for key in sorted({key for m in metas for key in m}):
+       values = {json.dumps(m.get(key), sort_keys=True) for m in metas}
        if len(values) > 1:
            print(key, sorted(values)[:5])
    PY

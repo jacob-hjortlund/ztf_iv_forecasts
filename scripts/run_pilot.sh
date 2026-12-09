@@ -10,7 +10,7 @@ SUMMARY=${4:-docs/pilot/pilot-summary.md}
 PY=${PY:-/home/jacob/PhD/Projects/JOLTEON/.mamba/envs/JOLTEON/bin/python}
 CLASSES=(Ia II IIb IIn Ib Ic Ic-BL)
 
-export PYTHONPATH=src CASKADE_BACKEND=torch OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export PYTHONPATH=src CASKADE_BACKEND=torch OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
 run_one() {  # class seed out [extra simulate args...]
     local cls=$1 seed=$2 out=$3
@@ -18,7 +18,15 @@ run_one() {  # class seed out [extra simulate args...]
     local start=$SECONDS
     "$PY" -m ztf_iv_forecasts.simulate --sn-class "$cls" --num-samples "$N" --seed "$seed" --out "$out" \
         --num-jobs "$JOBS" --overwrite "$@"
-    "$PY" -m ztf_iv_forecasts.reduce --run-dir "$out" --sn-class "$cls" --seed "$seed" --delete-parts
+    # Status 3: the table is written but its failed systems are above the failure gate. Carry on, so
+    # the other classes run and the summary, which reports the gate, is written; stop on any other error.
+    local status=0
+    "$PY" -m ztf_iv_forecasts.reduce --run-dir "$out" --sn-class "$cls" --seed "$seed" --delete-parts || status=$?
+    if [ "$status" -eq 3 ]; then
+        echo "warning: $cls seed $seed is above the failure gate; continuing so the summary reports it" >&2
+    elif [ "$status" -ne 0 ]; then
+        exit "$status"
+    fi
     TIMINGS+=("| $cls | $seed | $((SECONDS - start)) |")
 }
 
