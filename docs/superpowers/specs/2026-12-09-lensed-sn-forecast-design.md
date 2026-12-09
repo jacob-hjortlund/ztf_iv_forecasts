@@ -395,7 +395,12 @@ All three filters are always present; no strategy drops a filter **(decided)**.
 
 **Grid (decided):** cadences of 1, 2, 3, 4, 5 or 7 nights and 1 to 4 exposures per
 filter, in both variants. That is about 14,000 combinations per variant before the budget
-filter. Results show chosen slices of it.
+filter. Results show chosen slices of it (section 6.5).
+
+**Exposure factor (decided).** Outside the grid, the common-cadence slice uses an exposure
+factor that need not be a whole number. It stands for a longer exposure instead of a
+repeated one: the noise falls by the square root of the factor, and the cost of a visit
+rises in proportion to it, exactly as for whole exposures.
 
 A strategy is applied as a mask on the nightly simulation plus a noise level per filter.
 The mask's starting night relative to each SN is random.
@@ -454,17 +459,59 @@ M_cut, s, m_0 and the cut thresholds are parameters.
 
 ### 6.5 What is reported
 
-**(proposed)**
+**The table (proposed).** One row per reported strategy and SN class, and one for the
+classes summed: rate per 1000 deg² per year (with and without ε_spec), monitored area,
+fraction of the budget used, yield per year, yield identified before peak, and quantiles
+of Δt_disc, each with its statistical error.
 
-- A table with one row per kept strategy and SN class: rate per 1000 deg² per year (with
-  and without ε_spec), monitored area, fraction of the budget used, yield per year, yield
-  identified before peak, and quantiles of Δt_disc, each with its statistical error.
-- Figures for chosen slices of the grid:
-  - yield and Δt_disc against a common cadence in all three filters;
-  - the effect of one filter's cadence or exposures with the other two held fixed;
-  - the trade between area, cadence and depth at fixed budget.
-- The table and figure scripts are written and run on the pilot output. Rerun on the
-  production output, they give the final results.
+**The slices.** The grid is too large to plot, so the default report evaluates the four
+families below. The full grid can be evaluated on request.
+
+**1. Cadence alone (decided).** All three filters at one cadence, with one exposure, for
+every cadence in the grid and both variants. Only the cadence differs between these, so
+the rate per 1000 deg² shows the pure effect of cadence. At 4, 5 and 7 nights a single
+exposure does not use the budget. Those points are a per-area diagnostic only: they are
+reported without a yield and are not strategies in the sense of section 6.3.
+
+**2. Common cadence at fixed budget (decided).** All three filters at one cadence c and
+one exposure factor n, the same in all filters, in both variants. n is the smallest
+factor of at least 1 that uses the whole budget:
+
+```
+n = max(1, c · 15,000 / (3 · 17,400))
+```
+
+| Cadence, all filters | Exposure factor | Depth gain | Area |
+|---|---|---|---|
+| every night | 1 | none | 5,000 deg² |
+| every 2 nights | 1 | none | 10,000 deg² |
+| every 3 nights | 1 | none | 15,000 deg² |
+| every 4 nights | 1.15 | 0.08 mag | 17,400 deg² |
+| every 5 nights | 1.44 | 0.20 mag | 17,400 deg² |
+| every 7 nights | 2.01 | 0.38 mag | 17,400 deg² |
+
+At a fixed budget the cadence cannot change alone: slowing it frees imaging time, which
+goes into area up to the cap and into depth beyond it. This slice shows what the survey
+gets when the freed time is spent that way. It is read next to slice 1, which shows the
+cadence effect without the budget.
+
+**3. One filter varied (proposed).** From a baseline of one exposure in each filter every
+3 nights (15,000 deg²), one filter at a time takes every cadence and every whole number
+of exposures in the grid that still uses the budget, with the other two filters unchanged.
+Shared nights only.
+
+**4. Area against depth (proposed).** All filters at a cadence of 2 nights, and of 3
+nights, with 1 to 4 exposures per visit in all filters. Shared nights only.
+
+**The figures (proposed).**
+
+- Common cadence: the rate per 1000 deg² from slice 1, and the yield per year and Δt_disc
+  from slice 2, against cadence.
+- Filter importance: slice 3, one panel per filter.
+- Area against depth: slice 4.
+
+The table and figure scripts are written and run on the pilot output. Rerun on the
+production output, they give the final results.
 
 ## 7. Checks the build must pass
 

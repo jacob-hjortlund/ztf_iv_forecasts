@@ -17,6 +17,7 @@
 - **Interpreter.** `PY=/home/jacob/PhD/Projects/JOLTEON/.mamba/envs/JOLTEON/bin/python`. Never install, upgrade or remove packages. Run from the repository root.
 - **Branch.** Work on `feat/postprocessing`, created from the branch that holds the finished simulation pipeline (`main` once it is merged). One commit per task.
 - **Units.** Flux in nJy, AB magnitude `31.4 − 2.5 log10(F)`, time in days (MJD), area in deg², rates per year per 1000 deg².
+- **Exposures.** Whole numbers in the strategy grid. The common-cadence slice uses an exposure factor that need not be whole (a longer exposure), so everything that takes `exposures` accepts floats.
 - **Filter order.** Every array with a filter axis has length 3 in the order g, r, i (`conditions.FILTERS`).
 - **Randomness.** Every noise and phase draw comes from a `numpy.random.Generator` passed in. A report is fixed by its `--seed` and does not depend on the number of worker processes.
 - **Vectorised over systems.** The evaluation path has no Python loop over systems. Loops over strategies, realisations and chunks of systems are fine.
@@ -86,6 +87,7 @@ def test_exposures_and_bad_fluxes():
     assert four[0] == pytest.approx(one[0] / 2.0)
     assert one[1, :2] == pytest.approx(noise.SKY_SIGMA[:2]) and np.isnan(one[1, 2])
     assert noise.noise_sigma(flux, (1, 2, 4))[0] == pytest.approx(one[0] / np.sqrt([1, 2, 4]))
+    assert noise.noise_sigma(flux, (1.15, 1.15, 1.15))[0] == pytest.approx(one[0] / np.sqrt(1.15))
 ```
 
 - [ ] **Step 2: Run it to see it fail**
@@ -120,18 +122,20 @@ git commit -m "Add the noise model for post-processing"
   - `CADENCES = (1, 2, 3, 4, 5, 7)`, `EXPOSURES = (1, 2, 3, 4)`
   - `NIGHTLY_COVERAGE_DEG2 = 15000.0`, `AREA_CAP_DEG2 = 17400.0`, `MIN_BUDGET_USED = 0.95`
   - `PHASE_PERIOD = 420` (the least common multiple of the cadences)
-  - `@dataclass(frozen=True) class Strategy` with fields `cadence: tuple[int, int, int]`, `exposures: tuple[int, int, int]`, `staggered: bool`, and methods:
+  - `@dataclass(frozen=True) class Strategy` with fields `cadence: tuple[int, int, int]`, `exposures: tuple[float, float, float]`, `staggered: bool`, and methods:
     - `cost() -> float`: `Σ exposures[k] / cadence[k]`
     - `uncapped_area() -> float`: `NIGHTLY_COVERAGE_DEG2 / cost()`
     - `area() -> float`: the smaller of `uncapped_area()` and `AREA_CAP_DEG2`
     - `budget_used() -> float`: `area() * cost() / NIGHTLY_COVERAGE_DEG2`
     - `is_kept() -> bool`: `budget_used() >= MIN_BUDGET_USED`
     - `depth_gain() -> tuple[float, float, float]`: `1.25 log10(exposures[k])`
-    - `label() -> str`: for example `"g1x/3 r1x/3 i2x/4 shared"` or `"... staggered"`
+    - `label() -> str`: for example `"g1x/3 r1x/3 i2x/4 shared"` or `"... staggered"`. A whole number of exposures prints without decimals, whether it is stored as an int or a float; any other value prints with two (`1.15x`).
+  - `budget_filling_exposure(cadence: int) -> float`: `max(1.0, cadence * NIGHTLY_COVERAGE_DEG2 / (3 * AREA_CAP_DEG2))`, the smallest equal exposure factor of at least 1 with which three filters at that cadence use the whole budget
   - `strategy_grid() -> list[Strategy]`: every kept combination of `CADENCES` and `EXPOSURES` per filter, in the shared variant, and in the staggered variant unless all three cadences are 1
   - `observed(strategy, nights, phase) -> np.ndarray`: for integer `nights` of shape `(S, E)` and integer `phase` of shape `(S,)`, a boolean array of shape `(S, E, 3)`. Filter k is observed on night K when `(K − phase − offset[k]) % cadence[k] == 0`, with `offset = (0, 1, 2)` when staggered and `(0, 0, 0)` when not.
   - `named_slices() -> dict[str, list[Strategy]]` with keys:
-    - `"common"`: for each cadence c, in both variants (staggered omitted at c = 1), all three filters at c with the same number of exposures n, taking the smallest n for which the strategy is kept
+    - `"cadence_only"`: for each cadence c in `CADENCES`, shared and then staggered (staggered omitted at c = 1), all three filters at c with one exposure. Those at 4, 5 and 7 nights do not use the budget and are included all the same: this slice is a per-area diagnostic of cadence alone.
+    - `"common"`: the same cadences and variants in the same order, with all three filters at `budget_filling_exposure(c)`
     - `"one_filter"`: from the baseline `Strategy((3, 3, 3), (1, 1, 1), False)`, every kept strategy obtained by replacing one filter's cadence and exposures with each pair from `CADENCES × EXPOSURES`; the baseline appears once
     - `"area_depth"`: `Strategy((c, c, c), (n, n, n), False)` for c in (2, 3) and n in `EXPOSURES`
 
@@ -141,7 +145,7 @@ git commit -m "Add the noise model for post-processing"
 import numpy as np
 import pytest
 
-from ztf_iv_forecasts.strategies import Strategy, named_slices, observed, strategy_grid
+from ztf_iv_forecasts.strategies import Strategy, budget_filling_exposure, named_slices, observed, strategy_grid
 
 
 def S(c, n, staggered=False):
@@ -197,12 +201,37 @@ def test_phase_and_mixed_cadences():
     assert nights[0][obs[0, :, 2]].tolist() == [105] and nights[1][obs[1, :, 2]].tolist() == [206]
 
 
-def test_named_slices():
+CADENCE_ORDER = [(1, False), (2, False), (2, True), (3, False), (3, True), (4, False), (4, True),
+                 (5, False), (5, True), (7, False), (7, True)]
+
+
+def test_the_cadence_only_slice_has_one_exposure_at_every_cadence():
+    only = named_slices()["cadence_only"]
+    assert [(s.cadence[0], s.staggered) for s in only] == CADENCE_ORDER
+    assert all(s.exposures == (1, 1, 1) and len(set(s.cadence)) == 1 for s in only)
+    assert [s.is_kept() for s in only if not s.staggered] == [True, True, True, False, False, False]
+
+
+def test_the_common_slice_fills_the_budget_with_a_longer_exposure():
+    assert [budget_filling_exposure(c) for c in (1, 2, 3)] == [1.0, 1.0, 1.0]
+    assert [budget_filling_exposure(c) for c in (4, 5, 7)] == pytest.approx([1.1494, 1.4368, 2.0115], abs=1e-4)
+    common = named_slices()["common"]
+    assert [(s.cadence[0], s.staggered) for s in common] == CADENCE_ORDER
+    for s in common:
+        c = s.cadence[0]
+        assert s.cadence == (c, c, c) and s.exposures == (budget_filling_exposure(c),) * 3
+        assert s.budget_used() == pytest.approx(1.0) and s.is_kept()
+        assert s.area() == pytest.approx({1: 5000.0, 2: 10000.0, 3: 15000.0}.get(c, 17400.0))
+    gain = {s.cadence[0]: s.depth_gain()[0] for s in common}
+    assert [gain[c] for c in (3, 4, 5, 7)] == pytest.approx([0.0, 0.0756, 0.1967, 0.3794], abs=1e-4)
+    assert S((4, 4, 4), (budget_filling_exposure(4),) * 3).label() == "g1.15x/4 r1.15x/4 i1.15x/4 shared"
+    assert S((3, 3, 3), (1.0, 1.0, 1.0)).label() == "g1x/3 r1x/3 i1x/3 shared"
+    assert S((3, 3, 3), (1.0, 1.0, 1.0)) == S((3, 3, 3), (1, 1, 1))
+
+
+def test_the_other_slices():
     slices = named_slices()
-    common = {(s.cadence[0], s.staggered): s.exposures[0] for s in slices["common"]}
-    assert common == {(1, False): 1, (2, False): 1, (2, True): 1, (3, False): 1, (3, True): 1, (4, False): 2,
-                      (4, True): 2, (5, False): 2, (5, True): 2, (7, False): 2, (7, True): 2}
-    assert all(len(set(s.cadence)) == 1 and len(set(s.exposures)) == 1 for s in slices["common"])
+    assert list(slices) == ["cadence_only", "common", "one_filter", "area_depth"]
     one = slices["one_filter"]
     assert one.count(S((3, 3, 3), (1, 1, 1))) == 1 and all(s.is_kept() and not s.staggered for s in one)
     assert all(sum(a != 3 or b != 1 for a, b in zip(s.cadence, s.exposures)) <= 1 for s in one)
@@ -221,7 +250,7 @@ Expected: FAIL with `ImportError` on `strategies`
 - [ ] **Step 4: Run the tests**
 
 Run: `$PY -m pytest tests/test_strategies.py -q`
-Expected: 11 passed
+Expected: 13 passed
 
 - [ ] **Step 5: Commit**
 
@@ -379,7 +408,7 @@ git commit -m "Add detection and identification"
   - `@dataclass class ReducedSample` with `sn_class: str`, `n_total: int`, `weight: np.ndarray (K,)`, `night0: np.ndarray (K,)`, `flux: np.ndarray (K, E, 3) float32`, `t_peak: np.ndarray (K,)`, `distmod_lens: np.ndarray (K,)`, and `@classmethod from_frame(cls, df) -> ReducedSample`. K is the number of kept rows and `n_total` the number of **all** rows. `flux` is padded with NaN to the longest light curve. A frame with more than one class raises `ValueError`; a frame with no kept row gives K = 0.
   - `weighted_quantile(values, weights, q) -> float`: NaN when there are no values or no positive weight
   - `weighted_quantile_se(values, weights, q, rng, n_boot=100) -> float`: the standard deviation of `weighted_quantile` over `n_boot` resamplings of the (value, weight) pairs with replacement; NaN when there are no values
-  - `@dataclass class StrategyResult` with `sn_class`, `label`, `cadence`, `exposures`, `staggered`, `area_deg2`, `budget_used`, `n_total`, `rate`, `rate_se`, `rate_spec`, `rate_spec_se`, `rate_before_peak`, `rate_before_peak_se`, `ess`, `yield_per_year`, `yield_spec_per_year`, `yield_before_peak_per_year`, `dt_q16`, `dt_q50`, `dt_q84`, `dt_q16_se`, `dt_q50_se`, `dt_q84_se`, and the arrays `dt_values`, `dt_weights`
+  - `@dataclass class StrategyResult` with `sn_class`, `label`, `cadence`, `exposures`, `staggered`, `area_deg2`, `budget_used`, `uses_budget`, `n_total`, `rate`, `rate_se`, `rate_spec`, `rate_spec_se`, `rate_before_peak`, `rate_before_peak_se`, `ess`, `yield_per_year`, `yield_spec_per_year`, `yield_before_peak_per_year`, `dt_q16`, `dt_q50`, `dt_q84`, `dt_q16_se`, `dt_q50_se`, `dt_q84_se`, and the arrays `dt_values`, `dt_weights`
   - `evaluate_strategy(sample, strategy, rng, *, n_realisations=4, cuts=Cuts(), mag_shift=0.0, chunk_size=5000) -> StrategyResult`
 
 For each realisation, on chunks of at most `chunk_size` systems:
@@ -397,7 +426,7 @@ rate_se = SR_PER_1000_DEG2 * sqrt((Σx² − (Σx)² / N) / (N − 1)) / sqrt(N)
 ess     = (Σx)² / Σx²                                                           (0 when Σx = 0)
 ```
 
-The spectroscopic and before-peak versions use `p_spec` and `p_before`. Each yield is its rate times `strategy.area() / 1000`. `dt_values` holds `t_peak − t_identify` for every identified system and realisation, with `dt_weights = weight / (N * n_realisations)`; the three quantiles are `weighted_quantile` at 0.16, 0.5 and 0.84, and their errors are `weighted_quantile_se`.
+The spectroscopic and before-peak versions use `p_spec` and `p_before`. `uses_budget` is `strategy.is_kept()`. Each yield is its rate times `strategy.area() / 1000` when the strategy uses the budget, and NaN when it does not: a strategy that leaves telescope time unused has a rate per 1000 deg² but no yield. `dt_values` holds `t_peak − t_identify` for every identified system and realisation, with `dt_weights = weight / (N * n_realisations)`; the three quantiles are `weighted_quantile` at 0.16, 0.5 and 0.84, and their errors are `weighted_quantile_se`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -451,7 +480,7 @@ def test_a_bright_system_is_identified_on_night_five():
     # one bright system, one too faint to detect, one without a light curve
     s = _sample(_row(2.0, 15.0, 30), _row(3.0, 27.0, 30), _row(5.0, 15.0, 0, kept=False))
     r = evaluate_strategy(s, NIGHTLY, np.random.default_rng(0), n_realisations=3)
-    assert r.n_total == 3 and r.area_deg2 == 5000.0 and r.budget_used == pytest.approx(1.0)
+    assert r.n_total == 3 and r.area_deg2 == 5000.0 and r.budget_used == pytest.approx(1.0) and r.uses_budget is True
     assert r.rate == pytest.approx(SR * 2.0 / 3.0, rel=1e-6)
     assert r.rate_se == pytest.approx(SR * 2.0 / 3.0, rel=1e-6)       # x = [2, 0, 0]
     assert r.ess == pytest.approx(1.0)
@@ -489,6 +518,19 @@ def test_no_kept_system_and_a_brightness_shift():
     assert evaluate_strategy(s, NIGHTLY, np.random.default_rng(2), mag_shift=0.5).rate > 0.0
 
 
+def test_a_strategy_that_leaves_budget_unused_has_a_rate_but_no_yield():
+    s = _sample(_row(2.0, 15.0, 40))
+    sparse = evaluate_strategy(s, Strategy((4, 4, 4), (1, 1, 1), False), np.random.default_rng(4))
+    assert sparse.rate == pytest.approx(SR * 2.0) and sparse.uses_budget is False
+    assert sparse.budget_used == pytest.approx(0.87) and sparse.area_deg2 == 17400.0
+    assert all(np.isnan(v) for v in (sparse.yield_per_year, sparse.yield_spec_per_year,
+                                     sparse.yield_before_peak_per_year))
+    n = 4 * 15000.0 / (3 * 17400.0)              # the exposure factor that fills the budget
+    filled = evaluate_strategy(s, Strategy((4, 4, 4), (n, n, n), False), np.random.default_rng(4))
+    assert filled.uses_budget is True and filled.area_deg2 == pytest.approx(17400.0)
+    assert filled.yield_per_year == pytest.approx(filled.rate * 17.4)
+
+
 def test_chunking_does_not_change_the_answer_for_a_bright_sample():
     s = _sample(*[_row(1.0 + i, 15.0, 20) for i in range(7)])
     a = evaluate_strategy(s, NIGHTLY, np.random.default_rng(3), chunk_size=2)
@@ -506,7 +548,7 @@ Expected: FAIL with `ImportError` on `rates`
 - [ ] **Step 4: Run the tests**
 
 Run: `$PY -m pytest tests/test_rates.py -q`
-Expected: 7 passed
+Expected: 8 passed
 
 - [ ] **Step 5: Commit**
 
@@ -527,16 +569,16 @@ git commit -m "Add rates, yields and discovery lead time per strategy"
 - Consumes: `load_reduced` (`reduce.py`); `ReducedSample`, `evaluate_strategy`, `weighted_quantile` (Task 4); `named_slices`, `strategy_grid` (Task 2).
 - Produces:
   - `load_samples(reduced_dir) -> dict[str, ReducedSample]`: every `*_reduced.parquet` in the directory, grouped by class, with the seeds of a class concatenated
-  - `build_table(samples, strategies, *, seed, n_realisations=4, num_jobs=1, class_mag_shift=None) -> pandas.DataFrame`
-  - `main(argv=None)` with `--reduced`, `--out`, `--seed`, `--slices` (any of `common`, `one_filter`, `area_depth`; default all three), `--full-grid`, `--n-realisations`, `--num-jobs`, `--class-mag-shift` (repeatable, `CLASS=MAG`); run as `python -m ztf_iv_forecasts.report`
+  - `build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_mag_shift=None) -> pandas.DataFrame`, where `slices` maps a slice name to its list of strategies
+  - `main(argv=None)` with `--reduced`, `--out`, `--seed`, `--slices` (any of `cadence_only`, `common`, `one_filter`, `area_depth`; default all four), `--full-grid` (the single slice `{"grid": strategy_grid()}`), `--n-realisations`, `--num-jobs`, `--class-mag-shift` (repeatable, `CLASS=MAG`); run as `python -m ztf_iv_forecasts.report`
 
-`build_table` returns one row per strategy and class, with every scalar field of `StrategyResult` as a column, plus a `slice` column when the strategies came from named slices. For each strategy it adds a row with `sn_class == "all"`:
-- rates and yields are the sums over classes;
+`build_table` returns one row per slice, strategy and class, with a `slice` column and every scalar field of `StrategyResult` as a column. A strategy that appears in more than one slice is evaluated once and appears once per slice with the same numbers. For each strategy it adds a row with `sn_class == "all"`:
+- rates and yields are the sums over classes, so a yield stays NaN for a strategy that does not use the budget;
 - each standard error is the root of the summed squares;
 - `ess` is NaN and `n_total` the sum;
 - the Δt_disc quantiles and their errors come from `weighted_quantile` and `weighted_quantile_se` over the classes' concatenated `dt_values` and `dt_weights`.
 
-Each strategy gets its own generator from `numpy.random.SeedSequence(seed).spawn(len(strategies))`, and each class within it a child of that, so the table does not depend on `num_jobs`. With `num_jobs > 1` strategies are evaluated in a `concurrent.futures.ProcessPoolExecutor` with the `spawn` start method. `class_mag_shift` maps a class to the `mag_shift` passed to `evaluate_strategy`.
+Each distinct strategy, in order of first appearance, gets its own generator from `numpy.random.SeedSequence(seed).spawn(...)`, and each class within it a child of that, so the table does not depend on `num_jobs`. With `num_jobs > 1` strategies are evaluated in a `concurrent.futures.ProcessPoolExecutor` with the `spawn` start method. `class_mag_shift` maps a class to the `mag_shift` passed to `evaluate_strategy`.
 
 `main` writes `strategy_table.parquet`, `strategy_table.csv` and `report_meta.json` (the arguments, the number of rows per class and the classes found) into `--out`.
 
@@ -573,7 +615,7 @@ def reduced(tmp_path):
     return tmp_path
 
 
-STRATEGIES = [Strategy((1, 1, 1), (1, 1, 1), False), Strategy((3, 3, 3), (1, 1, 1), True)]
+SLICES = {"test": [Strategy((1, 1, 1), (1, 1, 1), False), Strategy((3, 3, 3), (1, 1, 1), True)]}
 SR = 0.3046174
 
 
@@ -585,8 +627,8 @@ def test_seeds_are_concatenated_per_class(reduced):
 
 
 def test_table_rows_and_the_sum_over_classes(reduced):
-    table = build_table(load_samples(reduced), STRATEGIES, seed=1)
-    assert len(table) == 2 * 3 and set(table["sn_class"]) == {"Ia", "IIn", "all"}
+    table = build_table(load_samples(reduced), SLICES, seed=1)
+    assert len(table) == 2 * 3 and set(table["sn_class"]) == {"Ia", "IIn", "all"} and (table["slice"] == "test").all()
     nightly = table[table["label"] == "g1x/1 r1x/1 i1x/1 shared"].set_index("sn_class")
     assert nightly.loc["Ia", "rate"] == pytest.approx(SR * 6.0 / 5.0, rel=1e-6)
     assert nightly.loc["IIn", "rate"] == 0.0 and nightly.loc["IIn", "rate_se"] == 0.0
@@ -601,14 +643,27 @@ def test_table_rows_and_the_sum_over_classes(reduced):
 def test_the_table_is_reproducible_and_independent_of_the_number_of_jobs(reduced):
     samples = load_samples(reduced)
     cols = ["rate", "rate_spec", "dt_q50"]
-    a = build_table(samples, STRATEGIES, seed=7)[cols].to_numpy()
-    b = build_table(samples, STRATEGIES, seed=7, num_jobs=2)[cols].to_numpy()
+    a = build_table(samples, SLICES, seed=7)[cols].to_numpy()
+    b = build_table(samples, SLICES, seed=7, num_jobs=2)[cols].to_numpy()
     np.testing.assert_array_equal(a, b)
 
 
 def test_a_class_brightness_shift_is_applied(reduced):
-    table = build_table(load_samples(reduced), STRATEGIES[:1], seed=1, class_mag_shift={"Ia": 30.0})
+    table = build_table(load_samples(reduced), {"test": SLICES["test"][:1]}, seed=1, class_mag_shift={"Ia": 30.0})
     assert (table["rate"] == 0.0).all()
+
+
+def test_per_area_rows_have_no_yield_and_a_strategy_in_two_slices_agrees(reduced):
+    slices = {name: named_slices()[name] for name in ("cadence_only", "common")}
+    table = build_table(load_samples(reduced), slices, seed=1)
+    assert len(table) == (11 + 11) * 3
+    for sn_class in ("Ia", "all"):
+        rows = table[table["sn_class"] == sn_class]
+        sparse = rows[(rows["slice"] == "cadence_only") & (rows["label"] == "g1x/7 r1x/7 i1x/7 shared")].iloc[0]
+        assert not sparse["uses_budget"] and np.isnan(sparse["yield_per_year"]) and sparse["rate"] > 0.0
+        both = rows[rows["label"] == "g1x/3 r1x/3 i1x/3 shared"]
+        assert sorted(both["slice"]) == ["cadence_only", "common"] and both["rate"].nunique() == 1
+        assert both["uses_budget"].all() and both["yield_per_year"].notna().all()
 
 
 def test_the_command_writes_the_table_for_named_slices(reduced, tmp_path):
@@ -632,7 +687,7 @@ Expected: FAIL with `ImportError` on `report`
 - [ ] **Step 4: Run the tests**
 
 Run: `$PY -m pytest tests/test_report.py -q`
-Expected: 5 passed
+Expected: 6 passed
 
 - [ ] **Step 5: Commit**
 
@@ -650,9 +705,12 @@ git commit -m "Add the strategy report table"
 - Test: `tests/test_figures.py`
 
 **Interfaces:**
-- Consumes: the table from Task 5 (columns `slice`, `sn_class`, `cadence`, `exposures`, `staggered`, `area_deg2`, the yields, the rate errors, `dt_q16`, `dt_q50`, `dt_q84`).
+- Consumes: the table from Task 5 (columns `slice`, `sn_class`, `cadence`, `exposures`, `staggered`, `area_deg2`, `uses_budget`, the rates, the yields, the rate errors, `dt_q16`, `dt_q50`, `dt_q84`).
 - Produces:
-  - `plot_common_cadence(table, out_path)`: rows of slice `common`. Top panel: yield per year against the common cadence, for all identified and for identified before peak, class `all`, with shared and staggered as different line styles and error bars from the rate errors scaled by area. Bottom panel: median Δt_disc with the 16–84% range as a band.
+  - `plot_common_cadence(table, out_path)`: three panels against the common cadence, class `all`, with shared and staggered as different line styles.
+    - Top, from slice `cadence_only`: the rate per 1000 deg² at one exposure, for all identified and for identified before peak, with error bars. This is the effect of cadence alone; the y-axis label says it is per 1000 deg².
+    - Middle, from slice `common`: the yield per year at fixed budget, for all identified and for identified before peak, with error bars from the rate errors scaled by area. Each point is annotated with its exposure factor and its area.
+    - Bottom, from slice `common`: the median Δt_disc with the 16–84% range as a band.
   - `plot_filter_importance(table, out_path)`: rows of slice `one_filter`. One panel per filter. Yield before peak, relative to the baseline strategy, against that filter's cadence, with one line per number of exposures.
   - `plot_area_depth(table, out_path)`: rows of slice `area_depth`. Yield per year and yield before peak against exposures per visit, one line per cadence, with each point annotated with its area in deg².
   - `main(argv=None)` with `--table`, `--out`; run as `python -m ztf_iv_forecasts.figures`. It writes `common_cadence.pdf`, `filter_importance.pdf` and `area_depth.pdf`.
@@ -676,11 +734,13 @@ def _table(scale):
         for s in strategies:
             for sn_class in ("Ia", "IIn", "all"):
                 rate = scale / s.cost()
+                per_year = s.area() / 1000 if s.is_kept() else np.nan
                 rows.append({"slice": name, "sn_class": sn_class, "label": s.label(), "cadence": s.cadence,
                              "exposures": s.exposures, "staggered": s.staggered, "area_deg2": s.area(),
+                             "uses_budget": s.is_kept(),
                              "rate": rate, "rate_se": 0.1 * rate, "rate_before_peak": 0.5 * rate,
-                             "rate_before_peak_se": 0.05 * rate, "yield_per_year": rate * s.area() / 1000,
-                             "yield_before_peak_per_year": 0.5 * rate * s.area() / 1000,
+                             "rate_before_peak_se": 0.05 * rate, "yield_per_year": rate * per_year,
+                             "yield_before_peak_per_year": 0.5 * rate * per_year,
                              "dt_q16": 1.0 if scale else np.nan, "dt_q50": 3.0 if scale else np.nan,
                              "dt_q84": 6.0 if scale else np.nan})
     return pd.DataFrame(rows)
@@ -731,7 +791,7 @@ git commit -m "Add the strategy figures"
 **Interfaces:**
 - Consumes: `runs/pilot/*_reduced.parquet` from the simulation plan's pilot; the commands from Tasks 5 and 6.
 
-`scripts/run_report.sh` takes the reduced directory, the output directory and the number of jobs (default 16). It sets `PYTHONPATH=src`, runs the report on the three named slices with seed 1, and runs the figures into `<output>/figures`. The same script, pointed at the production output, gives the final results.
+`scripts/run_report.sh` takes the reduced directory, the output directory and the number of jobs (default 16). It sets `PYTHONPATH=src`, runs the report on the four named slices with seed 1, and runs the figures into `<output>/figures`. The same script, pointed at the production output, gives the final results.
 
 - [ ] **Step 1: Write `scripts/run_report.sh`** and check it parses.
 
@@ -751,7 +811,8 @@ Expected: `runs/pilot_report/strategy_table.parquet`, `strategy_table.csv`, `rep
 - [ ] **Step 4: Write `docs/pilot/pilot-results.md`**
 
 Copy the three figures to `docs/pilot/figures/`. The note contains:
-- the `common` slice as a table for classes `Ia` and `all`: label, area, budget used, rate ± error, yield per year, yield before peak, and the three Δt_disc quantiles;
+- the `cadence_only` slice as a table for classes `Ia` and `all`: label and rate per 1000 deg² ± error, all identified and before peak. This is the effect of cadence alone;
+- the `common` slice as a table for classes `Ia` and `all`: label, exposure factor, area, budget used, rate ± error, yield per year, yield before peak, and the three Δt_disc quantiles;
 - for each class, the effective sample size reached under `g1x/3 r1x/3 i1x/3 shared`, with a plain statement of which classes the pilot is too small to say anything about;
 - the sanity check from the design: the yield of `g1x/3 r1x/3 i1x/3 shared` next to the ZTF yields quoted in the abstracts of Goldstein et al. 2019 (arXiv:1809.10147) and Sagues Carracedo et al. 2024 (arXiv:2406.00052). Read both abstracts for the numbers, state each paper's selection next to it, and say whether ours agrees in order of magnitude. If it does not, say so plainly and do not adjust anything.
 
