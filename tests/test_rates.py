@@ -43,6 +43,34 @@ def test_weighted_quantile():
     assert 0.03 < spread < 0.12                  # about 1.25 / sqrt(400) for a median
 
 
+def test_the_quantile_error_with_groups_resamples_whole_groups():
+    rng = np.random.default_rng(5)
+    values, weights = rng.normal(0.0, 1.0, 400), rng.exponential(1.0, 400)
+    # Each value repeated 9 times, labelled by an arbitrary integer per original value, in shuffled order.
+    shuffle = rng.permutation(3600)
+    repeated, repeated_weights = np.repeat(values, 9)[shuffle], np.repeat(weights, 9)[shuffle]
+    labels = np.repeat(1000 + 7 * np.arange(400), 9)[shuffle]
+    for q in (0.16, 0.5, 0.84):
+        alone = weighted_quantile_se(values, weights, q, rng, n_boot=1000)
+        by_group = weighted_quantile_se(repeated, repeated_weights, q, rng, n_boot=1000, groups=labels)
+        by_entry = weighted_quantile_se(repeated, repeated_weights, q, rng, n_boot=1000)
+        assert by_group == pytest.approx(alone, rel=0.15)
+        assert by_group > 1.5 * by_entry             # about sqrt(9) times larger
+
+
+def test_the_lead_times_are_labelled_with_their_system():
+    # Kept systems 0, 2 and 3 are identified in every realisation, 1 is too faint and the row not kept is no system.
+    s = _sample(_row(1.0, 15.0, 30, t_peak_offset=8.0), _row(1.0, 27.0, 30), _row(1.0, 15.0, 30, t_peak_offset=12.0),
+                _row(1.0, 15.0, 0, kept=False), _row(1.0, 15.0, 30, t_peak_offset=15.0))
+    r = evaluate_strategy(s, NIGHTLY, np.random.default_rng(6), n_realisations=3, chunk_size=2)
+    assert len(r.dt_groups) == len(r.dt_values) == 9 and np.issubdtype(r.dt_groups.dtype, np.integer)
+    assert ((r.dt_groups >= 0) & (r.dt_groups < s.flux.shape[0])).all()
+    for label, dt in ((0, 2.70), (2, 6.70), (3, 9.70)):     # identified on night 5.30 every time
+        assert r.dt_values[r.dt_groups == label] == pytest.approx([dt] * 3, abs=1e-6)
+    empty = evaluate_strategy(_sample(_row(5.0, 15.0, 0, kept=False)), NIGHTLY, np.random.default_rng(6))
+    assert len(empty.dt_groups) == 0 and np.issubdtype(empty.dt_groups.dtype, np.integer)
+
+
 def test_a_bright_system_is_identified_on_night_five():
     # one bright system, one too faint to detect, one without a light curve
     s = _sample(_row(2.0, 15.0, 30), _row(3.0, 27.0, 30), _row(5.0, 15.0, 0, kept=False))

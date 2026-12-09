@@ -92,12 +92,15 @@ def weighted_quantile(values, weights, q) -> float:
     return _quantile_of_sorted(values[order], np.cumsum(weights[order]), q)
 
 
-def weighted_quantile_se(values, weights, q, rng, n_boot=100) -> float:
+def weighted_quantile_se(values, weights, q, rng, n_boot=100, groups=None) -> float:
     """The bootstrap standard error of ``weighted_quantile``; NaN when there are no values.
 
-    The sample standard deviation (ddof=1) of the quantile over `n_boot` resamplings of the
-    (value, weight) pairs with replacement. A resampling is drawn as the number of times each pair
-    is picked, which multiplies its weight, so the values are sorted only once.
+    The sample standard deviation (ddof=1) of the quantile over `n_boot` resamplings with
+    replacement. `groups` gives an integer label per value, and the independent units resampled
+    are the groups: each resampling draws as many groups as there are distinct labels, and a group
+    drawn k times brings all its values k times. Without `groups` every value is its own group.
+    A resampling is drawn as the number of times each group is picked, which multiplies the
+    weights of its values, so the values are sorted only once.
     """
     values = np.asarray(values, dtype=float)
     weights = np.asarray(weights, dtype=float)
@@ -106,9 +109,19 @@ def weighted_quantile_se(values, weights, q, rng, n_boot=100) -> float:
         return math.nan
     order = np.argsort(values)
     values, weights = values[order], weights[order]
+    if groups is None:
+        group_of, n_groups = None, n
+    else:
+        groups = np.asarray(groups)
+        if groups.shape != (n,):
+            raise ValueError(f"groups has shape {groups.shape}, the values have shape {(n,)}")
+        _, group_of = np.unique(groups[order], return_inverse=True)  # each value's group, from 0
+        n_groups = int(group_of.max()) + 1
     boot = np.empty(n_boot)
     for b in range(n_boot):
-        picks = np.bincount(rng.integers(0, n, size=n), minlength=n)
+        picks = np.bincount(rng.integers(0, n_groups, size=n_groups), minlength=n_groups)
+        if group_of is not None:
+            picks = picks[group_of]
         boot[b] = _quantile_of_sorted(values, np.cumsum(weights * picks), q)
     # Measured from the first resampling, so that resamplings that all agree give exactly 0.
     return float(np.std(boot - boot[0], ddof=1))
@@ -122,8 +135,9 @@ class StrategyResult:
     effective sample size of the identification rate. Yields are per year over ``area_deg2``, and
     NaN when the strategy leaves telescope time unused (``uses_budget`` false). ``dt_values`` holds
     Δt_disc (days) for every identified system and realisation, with ``dt_weights`` summing to the
-    rate over SR_PER_1000_DEG2; ``dt_q16``, ``dt_q50`` and ``dt_q84`` are its weighted quantiles,
-    with bootstrap errors.
+    rate over SR_PER_1000_DEG2 and ``dt_groups`` giving each entry's system, as its index among the
+    sample's kept systems. ``dt_q16``, ``dt_q50`` and ``dt_q84`` are the weighted quantiles of
+    Δt_disc, with errors from a bootstrap over systems.
     """
 
     sn_class: str
@@ -153,6 +167,7 @@ class StrategyResult:
     dt_q84_se: float
     dt_values: np.ndarray
     dt_weights: np.ndarray
+    dt_groups: np.ndarray
 
 
 def _rate(weight, p, n_total) -> tuple[float, float, float]:
@@ -194,7 +209,7 @@ def evaluate_strategy(
     identified = np.zeros(n_kept)
     spectroscopic = np.zeros(n_kept)
     before_peak = np.zeros(n_kept)
-    dt_values, dt_weights = [], []
+    dt_values, dt_weights, dt_groups = [], [], []
     for start in range(0, n_kept, chunk_size):
         chunk = slice(start, min(start + chunk_size, n_kept))
         true_flux = np.multiply(sample.flux[chunk], brightness, dtype=float)
@@ -218,6 +233,7 @@ def evaluate_strategy(
             before_peak[chunk] += dt > 0
             dt_values.append(dt[hit])
             dt_weights.append(sample.weight[chunk][hit])
+            dt_groups.append(np.arange(chunk.start, chunk.stop)[hit])
 
     n_total = sample.n_total
     rate, rate_se, ess = _rate(sample.weight, identified / n_realisations, n_total)
@@ -228,8 +244,10 @@ def evaluate_strategy(
 
     dt_values = np.concatenate(dt_values) if dt_values else np.empty(0)
     dt_weights = np.concatenate(dt_weights) / (n_total * n_realisations) if dt_weights else np.empty(0)
+    dt_groups = np.concatenate(dt_groups) if dt_groups else np.empty(0, dtype=np.int64)
     dt_q = [weighted_quantile(dt_values, dt_weights, q) for q in DT_QUANTILES]
-    dt_q_se = [weighted_quantile_se(dt_values, dt_weights, q, rng) for q in DT_QUANTILES]
+    # The systems are the independent units: their realisations are resampled together.
+    dt_q_se = [weighted_quantile_se(dt_values, dt_weights, q, rng, groups=dt_groups) for q in DT_QUANTILES]
 
     return StrategyResult(
         sn_class=sample.sn_class,
@@ -259,4 +277,5 @@ def evaluate_strategy(
         dt_q84_se=dt_q_se[2],
         dt_values=dt_values,
         dt_weights=dt_weights,
+        dt_groups=dt_groups,
     )
