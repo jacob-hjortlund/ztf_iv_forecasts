@@ -75,13 +75,17 @@ def identify_batch(times, flux, sigma, distmod_lens, cuts=Cuts()) -> tuple[np.nd
     """(t_identify, m_peak_obs) for S systems; agrees exactly with `identify_one`.
 
     `flux` and `sigma` have shape (S, E, 3), `times` (S, E, 3) or (E, 3) and `distmod_lens` (S,).
+    S = 0 gives empty results, and E = 0 leaves every system unidentified with no detection.
     The count, filter and brightness conditions only ever turn from false to true as detections
     accumulate, so each is found as the first epoch from which it holds; the system is identified
     at the first detection at or after all three whose span from the first detection is long enough.
     """
     flux = np.asarray(flux, dtype=float)
-    n_systems, n_epochs = flux.shape[0], flux.shape[1] * flux.shape[2]
-    times = np.broadcast_to(np.asarray(times, dtype=float), flux.shape).reshape(n_systems, n_epochs)
+    shape = flux.shape
+    n_systems, n_epochs = shape[0], shape[1] * shape[2]
+    if n_epochs == 0:  # no nights: nothing is detected
+        return np.full(n_systems, np.nan), np.full(n_systems, np.inf)
+    times = np.broadcast_to(np.asarray(times, dtype=float), shape).reshape(n_systems, n_epochs)
     sigma = np.asarray(sigma, dtype=float).reshape(n_systems, n_epochs)
     flux = flux.reshape(n_systems, n_epochs)
     distmod_lens = np.asarray(distmod_lens, dtype=float).reshape(n_systems, 1)
@@ -101,7 +105,7 @@ def identify_batch(times, flux, sigma, distmod_lens, cuts=Cuts()) -> tuple[np.nd
     from_count = _first(np.cumsum(detected, axis=1, dtype=np.int32) >= cuts.min_detections)
 
     epoch = np.arange(n_epochs)
-    per_filter = detected.reshape(n_systems, -1, N_FILTERS)
+    per_filter = detected.reshape(shape)
     first_in_filter = _first(per_filter) * N_FILTERS + np.arange(N_FILTERS)  # (S, 3) flat epoch, >= n_epochs if never
     n_filters = np.zeros(flux.shape, dtype=np.int8)
     for k in range(N_FILTERS):

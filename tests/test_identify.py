@@ -79,6 +79,35 @@ def test_the_batch_version_matches_the_reference():
     assert 20 < np.isfinite(t_b).sum() < 280     # the case mixes identified and unidentified systems
 
 
+def test_the_batch_version_matches_the_reference_with_per_system_times():
+    rng = np.random.default_rng(1)
+    n_sys, n_nights = 300, 40
+    night0 = rng.integers(59000, 61000, n_sys)   # each system has its own first night
+    times = night0[:, None, None] + np.arange(n_nights)[None, :, None] + FRACTION[None, None, :]
+    flux = mag_to_flux(rng.uniform(18.0, 22.5, (n_sys, n_nights, 3))) * rng.normal(1.0, 0.3, (n_sys, n_nights, 3))
+    flux[rng.uniform(size=flux.shape) < rng.uniform(0.0, 1.0, (n_sys, 1, 1))] = np.nan
+    sigma = np.where(np.isfinite(flux), 4000.0, np.nan)
+    mu = rng.uniform(38.0, 42.0, n_sys)
+    t_b, m_b = identify_batch(times, flux, sigma, mu)
+    ref = np.array([identify_one(times[i], flux[i], sigma[i], mu[i]) for i in range(n_sys)])
+    np.testing.assert_array_equal(t_b, ref[:, 0])   # exact agreement; NaNs compare equal
+    np.testing.assert_array_equal(m_b, ref[:, 1])
+    assert 20 < np.isfinite(t_b).sum() < 280     # the case mixes identified and unidentified systems
+
+
+def test_empty_inputs_give_empty_or_unidentified_results():
+    for n_nights in (0, 40):                     # no systems, with and without nights, for both shapes of times
+        for times in (np.zeros((n_nights, 3)), np.zeros((0, n_nights, 3))):
+            t_id, m_peak = identify_batch(times, np.zeros((0, n_nights, 3)), np.zeros((0, n_nights, 3)), np.zeros(0))
+            assert t_id.shape == m_peak.shape == (0,)
+    times, flux, sigma = _lc(0, (BRIGHT, BRIGHT, BRIGHT))     # no nights
+    assert identify_one(times, flux, sigma, MU) == pytest.approx((np.nan, np.inf), nan_ok=True)
+    for batch_times in (times, np.zeros((4, 0, 3))):
+        t_id, m_peak = identify_batch(batch_times, np.zeros((4, 0, 3)), np.zeros((4, 0, 3)), np.full(4, MU))
+        assert t_id.shape == m_peak.shape == (4,)
+        assert np.isnan(t_id).all() and np.isposinf(m_peak).all()
+
+
 def test_spectroscopic_selection():
     assert eps_spec(np.array([19.5, 18.5, np.inf])) == pytest.approx([0.5, 0.98901, 0.0], abs=1e-5)
     assert Cuts() == Cuts(5.0, 5, 2, 5.0, -20.5, 4.5, 19.5)
