@@ -30,11 +30,21 @@ Check that the cloning machine has access to those GitHub repositories (an SSH k
 cluster, or clone elsewhere and copy). The package of this repository is not installed;
 the job scripts use `PYTHONPATH=$REPO_DIR/src`.
 
-The two commits are the ones the simulation records in every run's metadata file,
-`<class>_seed<seed>_meta.json` (keys `lightcurvelynx_version`, `caustics_version`, `commit`).
-The versions listed above are the ones the pilot ran against; confirm against
-`runs/pilot/Ia_seed1_meta.json` on the workstation, and compare with the first
-`*_meta.json` the cluster produces.
+The metadata file of each run, `<class>_seed<seed>_meta.json`, does not hold the library
+commits. It holds `lightcurvelynx_version` and `caustics_version` (each package's
+`__version__` string) and `commit` (the HEAD of this repository). For an editable install the
+version string is fixed when the package is installed, so it can lag behind the checkout: the
+pilot's metadata shows lightcurvelynx `0.1.dev2347+g4a650e7be` and caustics `0.1.dev1198`,
+while the code that ran was the checkouts at lightcurvelynx `5609ec54` and caustics `d3f063c`.
+So confirm each library commit directly, and install after checking out so the version
+strings are current:
+
+```bash
+git -C lightcurvelynx rev-parse --short HEAD    # expect 5609ec54
+git -C caustics rev-parse --short HEAD          # expect d3f063c
+git -C lightcurvelynx status --short            # no modified tracked files
+git -C caustics status --short
+```
 
 ## 2. Stage the data
 
@@ -136,13 +146,30 @@ tail -n 5 logs/ztf_iv_sim_<jobid>_<task>.log
 ls <scratch>/ztf_iv/runs/*_reduced.parquet | wc -l   # finished tasks
 ```
 
+Before submitting a full array, submit a single task first (`--array=1`) with the real
+`NUM_SAMPLES`, and when it has finished read its `MaxRSS` and elapsed time from
+`sacct -j <jobid> --format=JobID,State,Elapsed,MaxRSS` and check them against the node and
+the 48-hour limit. Only then submit the rest (`--array=2-50`). Memory: on the workstation, 16
+workers at 125 systems per batch used about 1 to 1.4 GB each. A worker's memory grows with the
+number of systems per batch, which is `min(batch size, ceil(NUM_SAMPLES / workers))` with a
+default batch size of 1000, and the 64 workers of a node add up. A smaller batch size lowers
+the memory (`BATCH_SIZE=<n>` in `--export`, optional, passed as `--batch-size`), and so do
+fewer CPUs per task (`sbatch --cpus-per-task=<n> ...`, the script uses what it is given as the
+number of workers).
+
 Resubmit failed tasks (find them with `sacct -j <jobid> --state=FAILED,TIMEOUT,CANCELLED,OUT_OF_MEMORY`).
 A task that died while simulating leaves partial output, and the simulate command refuses to
-run over it, so a rerun needs `--overwrite`. The script does not pass that flag by design;
-either delete the partial files for that class and seed
-(`<class>_seed<seed>*` in `OUT_DIR`) and resubmit with `--array=<failed seeds>`, or run the
-command by hand on an interactive node with `--overwrite`. A task that simulated and died
-in the reduction needs no resimulation: reduce only that run.
+run over existing output for that class and seed unless it is given `--overwrite`. Resubmit
+the failed seeds with the optional `OVERWRITE=1` variable, which makes the script pass
+`--overwrite` (it removes exactly that class and seed's old files and nothing else):
+
+```bash
+sbatch --array=3,7 \
+    --export=ALL,SN_CLASS=Ia,NUM_SAMPLES=<n>,OUT_DIR=<scratch>/ztf_iv/runs,REPO_DIR=$PWD,ENV_NAME=<env>,OVERWRITE=1 \
+    scripts/sunrise_simulate.sbatch
+```
+
+A task that simulated and died in the reduction needs no resimulation: reduce only that run.
 
 ```bash
 sbatch --array=3,7 \
@@ -164,4 +191,6 @@ rsync -av --include='*_reduced.parquet' --include='*_meta.json' --exclude='*' \
 ```
 
 Check that the number of reduced files per class equals the array size, and that every
-`_meta.json` records the same `lightcurvelynx_version`, `caustics_version` and `commit`.
+`_meta.json` records the same `lightcurvelynx_version`, `caustics_version` and `commit`
+(these are version strings and this repository's HEAD, not the library commits; see
+section 1 for how to confirm those).

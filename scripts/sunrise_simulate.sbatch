@@ -13,6 +13,8 @@
 #   sbatch --array=1-50 \
 #       --export=ALL,SN_CLASS=Ia,NUM_SAMPLES=20000,OUT_DIR=<scratch>/ztf_iv/runs,REPO_DIR=$PWD,ENV_NAME=<env> \
 #       scripts/sunrise_simulate.sbatch
+# Optional variables: OVERWRITE=1 passes --overwrite (to resubmit a failed seed, which removes
+# that class and seed's old files); BATCH_SIZE=<n> passes --batch-size (lowers worker memory).
 set -euo pipefail
 
 missing=0
@@ -26,19 +28,30 @@ if [ "$missing" -ne 0 ]; then
     exit 2
 fi
 
-eval "$(micromamba shell hook --shell bash)"
+# The hook and the activation read variables that may be unset, so nounset is off around them.
+set +u
+eval "$("${MAMBA_EXE:-micromamba}" shell hook --shell bash)"
 micromamba activate "$ENV_NAME"
+set -u
 
 export PYTHONPATH="$REPO_DIR/src"
 export CASKADE_BACKEND=torch
 # The workers are single-threaded; the parallelism comes from --num-jobs.
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
+extra_args=()
+if [ "${OVERWRITE:-}" = "1" ]; then
+    extra_args+=(--overwrite)
+fi
+if [ -n "${BATCH_SIZE:-}" ]; then
+    extra_args+=(--batch-size "$BATCH_SIZE")
+fi
+
 echo "Running $SN_CLASS seed $SLURM_ARRAY_TASK_ID ($NUM_SAMPLES systems) on $(hostname) with ${SLURM_CPUS_PER_TASK:-1} CPUs"
 echo "Output: $OUT_DIR"
 
 python -u -m ztf_iv_forecasts.simulate --sn-class "$SN_CLASS" --num-samples "$NUM_SAMPLES" \
-    --seed "$SLURM_ARRAY_TASK_ID" --out "$OUT_DIR" --num-jobs "${SLURM_CPUS_PER_TASK:-1}"
+    --seed "$SLURM_ARRAY_TASK_ID" --out "$OUT_DIR" --num-jobs "${SLURM_CPUS_PER_TASK:-1}" ${extra_args[@]+"${extra_args[@]}"}
 
 python -u -m ztf_iv_forecasts.reduce --run-dir "$OUT_DIR" --sn-class "$SN_CLASS" \
     --seed "$SLURM_ARRAY_TASK_ID" --delete-parts

@@ -26,8 +26,11 @@ if [ "$missing" -ne 0 ]; then
     exit 2
 fi
 
-eval "$(micromamba shell hook --shell bash)"
+# The hook and the activation read variables that may be unset, so nounset is off around them.
+set +u
+eval "$("${MAMBA_EXE:-micromamba}" shell hook --shell bash)"
 micromamba activate "$ENV_NAME"
+set -u
 
 export PYTHONPATH="$REPO_DIR/src"
 export CASKADE_BACKEND=torch
