@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -34,6 +35,29 @@ def _ensure_package_importable_by_workers():
         os.environ["PYTHONPATH"] = os.pathsep.join([root, *entries])
 
 
+def part_files(out_dir, sn_class, seed) -> list[Path]:
+    """Simulation output of one run: the unsplit file, then the parts ordered by number."""
+    out_dir = Path(out_dir)
+    if not out_dir.is_dir():
+        return []
+    stem = f"{sn_class}_seed{seed}"
+    unsplit = out_dir / f"{stem}.parquet"
+    pattern = re.compile(re.escape(stem) + r"_part(\d+)\.parquet")
+    parts = []
+    for path in out_dir.iterdir():
+        match = pattern.fullmatch(path.name)
+        if match and path.is_file():
+            parts.append((int(match.group(1)), path))
+    return ([unsplit] if unsplit.is_file() else []) + [p for _, p in sorted(parts)]
+
+
+def run_files(out_dir, sn_class, seed) -> list[Path]:
+    """All files of one run: its simulation output, metadata and reduced output."""
+    stem = f"{sn_class}_seed{seed}"
+    extra = [Path(out_dir) / f"{stem}_meta.json", Path(out_dir) / f"{stem}_reduced.parquet"]
+    return part_files(out_dir, sn_class, seed) + [p for p in extra if p.is_file()]
+
+
 def run(
     sn_class,
     num_samples,
@@ -49,7 +73,7 @@ def run(
 ) -> list[Path]:
     out_dir = Path(out_dir)
     stem = f"{sn_class}_seed{seed}"
-    existing = sorted(out_dir.glob(f"{stem}*")) if out_dir.exists() else []
+    existing = run_files(out_dir, sn_class, seed)
     if existing and not overwrite:
         raise FileExistsError(f"output for {stem} already exists in {out_dir}: {[p.name for p in existing]}")
     out_dir.mkdir(parents=True, exist_ok=True)

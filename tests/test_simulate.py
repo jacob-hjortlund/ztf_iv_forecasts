@@ -4,7 +4,7 @@ import nested_pandas as npd
 import numpy as np
 import pytest
 
-from ztf_iv_forecasts.simulate import main, run
+from ztf_iv_forecasts.simulate import main, part_files, run, run_files
 
 
 def _params(paths, key):
@@ -40,3 +40,26 @@ def test_existing_output_is_not_overwritten_silently(tmp_path):
 def test_the_command_line_rejects_an_unknown_class(tmp_path):
     with pytest.raises(SystemExit):
         main(["--sn-class", "Ibn", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path)])
+
+
+def test_a_runs_files_are_matched_by_exact_name(tmp_path):
+    own = ["Ia_seed1.parquet", "Ia_seed1_part0.parquet", "Ia_seed1_part9.parquet", "Ia_seed1_part10.parquet"]
+    extra = ["Ia_seed1_meta.json", "Ia_seed1_reduced.parquet"]
+    others = ["Ia_seed10.parquet", "Ia_seed11_part0.parquet", "Ia_seed10_meta.json", "IIn_seed1.parquet",
+              "Ia_seed1_notes.txt", "Ia_seed1_part.parquet", "Ia_seed1_partx.parquet"]
+    for name in own + extra + others:
+        (tmp_path / name).write_text("x")
+    (tmp_path / "Ia_seed1_part3.parquet").mkdir()
+    assert [p.name for p in part_files(tmp_path, "Ia", 1)] == own
+    assert sorted(p.name for p in run_files(tmp_path, "Ia", 1)) == sorted(own + extra)
+    assert part_files(tmp_path / "missing", "Ia", 1) == [] and run_files(tmp_path / "missing", "Ia", 1) == []
+    assert [p.name for p in part_files(tmp_path, "Ic-BL", 1)] == []
+
+
+@pytest.mark.slow
+def test_overwriting_one_seed_leaves_other_seeds_alone(tmp_path):
+    run("Ia", 1, 10, tmp_path, z_max=0.8)
+    before = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
+    run("Ia", 1, 1, tmp_path, z_max=0.8)                    # seed 10's files must not block seed 1
+    run("Ia", 1, 1, tmp_path, z_max=0.8, overwrite=True)    # nor be deleted by it
+    assert {name: (tmp_path / name).stat().st_mtime_ns for name in before} == before
