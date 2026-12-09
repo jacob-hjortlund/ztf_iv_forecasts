@@ -85,7 +85,6 @@ class LazySFDQuery:
 
     def query(self, coords):
         if self._sfd is None:
-            import dustmaps.config
             import dustmaps.sfd
 
             sfd_dir = Path(self.data_dir) / "sfd"
@@ -96,8 +95,7 @@ class LazySFDQuery:
             ]
             if missing:
                 raise FileNotFoundError(f"SFD dust maps {missing} not found in {sfd_dir}; they are not downloaded.")
-            dustmaps.config.config["data_dir"] = self.data_dir
-            self._sfd = dustmaps.sfd.SFDQuery()
+            self._sfd = dustmaps.sfd.SFDQuery(map_dir=str(sfd_dir))
         return self._sfd.query(coords)
 
 

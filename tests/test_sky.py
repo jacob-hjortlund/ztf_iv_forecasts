@@ -5,7 +5,7 @@ import pytest
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 
-from ztf_iv_forecasts.sky import LazySFDQuery, SkyPositionSampler, milky_way_dust
+from ztf_iv_forecasts.sky import LazySFDQuery, SkyPositionSampler, dustmaps_dir, milky_way_dust
 
 
 def _draw(n, seed=0):
@@ -43,10 +43,22 @@ def test_dust_is_sfd_applied_in_the_observer_frame():
     assert effect.rest_frame is False
     ebv = node.sample_parameters(num_samples=1)["mw_ebv"]["ebv"]
     assert ebv == pytest.approx(float(LazySFDQuery().query(SkyCoord(150.0 * u.deg, 20.0 * u.deg))))
-    assert ebv == pytest.approx(float(SFDQuery().query(SkyCoord(150.0 * u.deg, 20.0 * u.deg))))
+    assert ebv == pytest.approx(float(SFDQuery(map_dir=str(dustmaps_dir() / "sfd")).query(SkyCoord(150.0 * u.deg, 20.0 * u.deg))))
 
 
 def test_the_lazy_query_pickles_small():
     query = LazySFDQuery()
     query.query(SkyCoord(150.0 * u.deg, 20.0 * u.deg))
     assert len(pickle.dumps(query)) < 10_000
+
+
+def test_querying_dust_does_not_write_the_dustmaps_configuration(monkeypatch):
+    import dustmaps.config
+
+    def forbid(*args, **kwargs):
+        raise AssertionError("LazySFDQuery must not write the dustmaps configuration")
+
+    monkeypatch.setattr(dustmaps.config.Configuration, "save", forbid)
+    query = pickle.loads(pickle.dumps(LazySFDQuery()))
+    ebv = float(query.query(SkyCoord(150.0 * u.deg, 20.0 * u.deg)))
+    assert 0.0 < ebv < 1.0
