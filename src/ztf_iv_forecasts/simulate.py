@@ -135,6 +135,7 @@ def run(
     z_max=Z_MAX_DEFAULT,
     tilt_sigma=True,
     lf_model=DEFAULT_LF_MODEL,
+    mu_bounded=False,
     overwrite=False,
     progress_bar=False,
 ) -> list[Path]:
@@ -145,7 +146,8 @@ def run(
     output alone. The metadata file ``{sn_class}_seed{seed}_meta.json`` is built before the
     simulation, so it records the code that ran, and written last, after the simulation succeeded.
     ``lf_model`` is the luminosity-function model of the core-collapse classes (``build_setup``); an
-    unknown name raises ValueError before anything is deleted or simulated.
+    unknown name raises ValueError before anything is deleted or simulated. ``mu_bounded`` selects the
+    magnification-bounded sampling of source positions (``build_setup``).
     Returns the paths of the simulation output.
     """
     check_dustmaps()
@@ -158,7 +160,7 @@ def run(
     if num_jobs < 1:
         raise ValueError(f"num_jobs must be at least 1, got {num_jobs}.")
     rng = run_rng(sn_class, seed)
-    setup = build_setup(sn_class, z_max=z_max, tilt_sigma=tilt_sigma, lf_model=lf_model)
+    setup = build_setup(sn_class, z_max=z_max, tilt_sigma=tilt_sigma, lf_model=lf_model, mu_bounded=mu_bounded)
     meta = run_metadata(setup.settings, num_samples=num_samples, seed=seed, num_jobs=num_jobs, batch_size=batch_size)
 
     out_dir = Path(out_dir)
@@ -201,6 +203,8 @@ def main(argv=None):
     parser.add_argument("--no-tilt", action="store_true")
     parser.add_argument("--lf-model", choices=LF_MODELS, default=DEFAULT_LF_MODEL,
                         help="luminosity-function model of the core-collapse classes (default: %(default)s)")
+    parser.add_argument("--mu-bounded", action="store_true",
+                        help="draw source positions where the total magnification reaches each system's bound")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--progress", action="store_true")
     args = parser.parse_args(argv)
@@ -214,6 +218,7 @@ def main(argv=None):
         z_max=args.z_max,
         tilt_sigma=not args.no_tilt,
         lf_model=args.lf_model,
+        mu_bounded=args.mu_bounded,
         overwrite=args.overwrite,
         progress_bar=args.progress,
     )

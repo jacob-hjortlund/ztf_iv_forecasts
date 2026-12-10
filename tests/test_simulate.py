@@ -145,26 +145,33 @@ def test_the_command_line_rejects_an_unknown_class(tmp_path):
         main(["--sn-class", "II", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path), "--lf-model", "li11"])
 
 
-def test_the_command_line_passes_the_luminosity_function_model(tmp_path, monkeypatch):
+def test_the_command_line_passes_the_luminosity_function_model_and_the_bound(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(simulate, "run", lambda *args, **kwargs: calls.append(kwargs) or [])
     base = ["--sn-class", "II", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path)]
     main(base)
     main([*base, "--lf-model", "goldstein19"])
-    assert [call["lf_model"] for call in calls] == ["vincenzi21", "goldstein19"]
+    main([*base, "--mu-bounded"])
+    assert [call["lf_model"] for call in calls] == ["vincenzi21", "goldstein19", "vincenzi21"]
+    assert [call["mu_bounded"] for call in calls] == [False, False, True]
 
 
-def test_a_run_records_its_luminosity_function_model(tmp_path, monkeypatch):
+def test_a_run_records_its_luminosity_function_model_and_sampling(tmp_path, monkeypatch):
     def fake_simulate(model, num_samples, survey, **kwargs):
         kwargs["output_file_path"].write_text("x")
         return kwargs["output_file_path"]
 
     monkeypatch.setattr(simulate, "simulate_lightcurves", fake_simulate)
     monkeypatch.delenv("PYTHONPATH", raising=False)
-    run("IIn", 2, 4, tmp_path, lf_model="goldstein19")
+    run("IIn", 2, 4, tmp_path, lf_model="goldstein19", mu_bounded=True)
     run("IIn", 2, 5, tmp_path)
-    assert json.loads((tmp_path / "IIn_seed4_meta.json").read_text())["lf_model"] == "goldstein19"
-    assert json.loads((tmp_path / "IIn_seed5_meta.json").read_text())["lf_model"] == "vincenzi21"
+    bounded = json.loads((tmp_path / "IIn_seed4_meta.json").read_text())
+    plain = json.loads((tmp_path / "IIn_seed5_meta.json").read_text())
+    assert bounded["lf_model"] == "goldstein19" and plain["lf_model"] == "vincenzi21"
+    assert bounded["sampling"] == "mu_bounded" and plain["sampling"] == "caustic"
+    assert (bounded["mu_cap"], bounded["mu_margin_mag"], bounded["mu_floor"], bounded["m_cut"]) == (30.0, 1.5, 3.0, -20.5)
+    assert bounded["deepest_depth"] == pytest.approx({"g": 21.6326, "r": 21.4026, "i": 21.2726}, abs=1e-4)
+    assert "mu_cap" not in plain
 
 
 def test_a_runs_files_are_matched_by_exact_name(tmp_path):
@@ -217,5 +224,13 @@ def test_the_job_script_passes_the_luminosity_function_model(tmp_path):
     simulate_call, reduce_call = _run_job_script(tmp_path)
     assert "-m ztf_iv_forecasts.simulate --sn-class IIn" in simulate_call and "--lf-model vincenzi21" in simulate_call
     assert "-m ztf_iv_forecasts.reduce" in reduce_call
+    assert "--mu-bounded" not in simulate_call
     simulate_call, _ = _run_job_script(tmp_path, LF_MODEL="goldstein19")
     assert "--lf-model goldstein19" in simulate_call
+
+
+def test_the_job_script_passes_the_magnification_bound_when_asked(tmp_path):
+    simulate_call, _ = _run_job_script(tmp_path, MU_BOUNDED="1")
+    assert simulate_call.endswith("--mu-bounded") or "--mu-bounded " in simulate_call
+    simulate_call, _ = _run_job_script(tmp_path, MU_BOUNDED="0")
+    assert "--mu-bounded" not in simulate_call

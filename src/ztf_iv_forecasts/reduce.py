@@ -8,8 +8,19 @@ The columns of the reduced table:
 - ``z_source``, ``z_lens``, ``sigma_vd`` (km/s), ``einstein_radius`` (arcsec), ``axis_ratio``,
   ``shear``: the source redshift and the lens.
 - ``num_images``, ``mu_total`` (the summed magnification of the images), ``max_delay`` (days, the
-  latest image's delay), ``area_arcsec2`` (the multiply-imaged region of the source plane),
-  ``failed`` (the lens solver failed: no images and a zero ``weight``).
+  latest image's delay), ``failed`` (the lens solver failed: no images and a zero ``weight``).
+- ``area_arcsec2``: the source-plane area the ``weight`` used. For a system drawn in caustic mode (the
+  default, and in a magnification-bounded run every system whose ``mu_min`` is unset) it is the area of
+  the multiply-imaged region, the lens node's ``area``; for a system drawn in a magnification region it
+  is the node's Monte Carlo estimate ``mc_area`` of the area where the total magnification is at least
+  ``mu_min``.
+- ``area_contour_arcsec2``: the lens node's ``area``, the area inside the traced contour of the region
+  the source was drawn from (the caustics, or the magnification region); equal to ``area_arcsec2`` in
+  caustic mode.
+- ``mu_min``: the minimum total magnification of the region the source was drawn from, NaN for a system
+  drawn in caustic mode (see ``magnification_bound``).
+- ``n_draws``: the candidate source positions the lens node drew up to and including the accepted one
+  (0 for a failed system).
 - ``ra``, ``dec`` (degrees), ``ebv_mw`` (the Milky Way E(B-V) the simulation applied: the SFD map
   value times ``sky.SFD_RECALIBRATION`` = 0.86, the Schlafly & Finkbeiner 2011 recalibration, which
   the run's metadata records as ``sfd_recalibration``), ``t0`` (the reference epoch, MJD).
@@ -18,7 +29,10 @@ The columns of the reduced table:
 - ``weight`` (yr^-1 sr^-1), and ``weight_sis``, the same with the area of the SIS Einstein disc,
   which a failed system keeps.
 - ``t_peak`` (MJD of the brightest point) and ``peak_mag_<f>`` (noise-free peak AB magnitude per filter).
-- ``kept``: brighter, in some filter, than the deepest stacked depth plus the faint margin.
+- ``kept``: a multiply imaged system brighter, in some filter, than the deepest stacked depth plus the
+  faint margin. Only multiply imaged systems are counted: in a magnification region the lens node can
+  also draw a singly imaged position, and such a row stays in the table with its ``weight`` and
+  ``num_images = 1``, but it is never kept, so it enters no rate.
 - ``window_truncated``: some image's reference time (``t0`` plus its delay) lies within
   ``TRUNCATION_MARGIN_DAYS`` (10 days) of the end of the simulated window, or after it. An image
   that peaks inside the window and whose decline is cut is not flagged; ``t0``, ``z_source``,
@@ -32,9 +46,12 @@ The columns of the reduced table:
 
 The table's schema metadata records the reduction, as JSON values: ``faint_margin``,
 ``reduce_commit`` (this repository's HEAD) and ``num_samples``; and the settings of the run that the
-report and the pilot summary check (``reduced_io.RUN_SETTING_DEFAULTS``): ``lf_model``, the
-luminosity-function model of the core-collapse classes, taken from the run's metadata, or
-``"vincenzi21"`` for a run whose metadata predates the key.
+report and the pilot summary check (``reduced_io.RUN_SETTING_DEFAULTS``), taken from the run's
+metadata: ``lf_model``, the luminosity-function model of the core-collapse classes (``"vincenzi21"``
+for a run whose metadata predates the key), and ``sampling``, how the source positions were drawn
+(``"caustic"`` for such a run). For a magnification-bounded run (``sampling == "mu_bounded"``) it also
+records the bound, as the run's metadata gives it: ``mu_cap``, ``mu_margin_mag``, ``mu_floor``, the
+absolute-magnitude cut ``m_cut`` and the deepest depth per filter ``deepest_depth``.
 """
 
 import argparse
@@ -50,6 +67,7 @@ import pyarrow.parquet as pq
 
 from ztf_iv_forecasts.conditions import AB_ZP_NJY, DEEPEST_DEPTH, FILTERS, NIGHT_FRACTION, SN_CLASSES
 from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share, load_reduced  # noqa: F401 (re-exported)
+from ztf_iv_forecasts.magnification_bound import bound_settings
 from ztf_iv_forecasts.reduced_io import run_settings
 from ztf_iv_forecasts.simulate import git_head, part_files
 from ztf_iv_forecasts.weights import rate_weight
@@ -67,7 +85,8 @@ _SCHEMA = pa.schema(
     [("sn_class", pa.string()), ("seed", pa.int64()), ("sample_id", pa.int64())]
     + [(name, pa.float64()) for name in ("z_source", "z_lens", "sigma_vd", "einstein_radius", "axis_ratio", "shear")]
     + [("num_images", pa.int64()), ("mu_total", pa.float64()), ("max_delay", pa.float64())]
-    + [("area_arcsec2", pa.float64()), ("failed", pa.bool_())]
+    + [("area_arcsec2", pa.float64()), ("area_contour_arcsec2", pa.float64()), ("mu_min", pa.float64())]
+    + [("n_draws", pa.int64()), ("failed", pa.bool_())]
     + [(name, pa.float64()) for name in ("ra", "dec", "ebv_mw", "t0", "x1", "c")]
     + [("template_index", pa.int64()), ("host_av", pa.float64()), ("mag_shift", pa.float64())]
     + [(name, pa.float64()) for name in ("weight", "weight_sis", "t_peak")]
@@ -151,7 +170,10 @@ def reduce_row(params, mjd, filters, flux, settings, *, faint_margin_mag=FAINT_M
     z_source = float(params["source_z.redshift"])
     sigma_vd = float(params["sigma.sigma_vd"])
     einstein_radius = float(params["einstein_radius.Rein"])
-    area = float(params["system.area"])
+    area_contour = float(params["system.area"])
+    # Set (finite) only for a system drawn in a magnification region; None or NaN in caustic mode.
+    mu_min = float(_optional(params, "system.mu_min", np.nan))
+    area = float(_optional(params, "system.mc_area", np.nan)) if np.isfinite(mu_min) else area_contour
     t0 = float(params["explosion.t0"])
 
     weight_settings = {"z_min": settings["z_min"], "z_max": settings["z_max"], "tilted": settings["tilt_sigma"]}
@@ -160,7 +182,7 @@ def reduce_row(params, mjd, filters, flux, settings, *, faint_margin_mag=FAINT_M
 
     night0, dense = dense_light_curve(mjd, filters, flux)
     mags = peak_mags(dense)
-    kept = is_kept(mags, faint_margin_mag) and not failed
+    kept = is_kept(mags, faint_margin_mag) and not failed and num_images >= 2
     last_epoch = float(np.max(mjd))
 
     row = {
@@ -175,6 +197,9 @@ def reduce_row(params, mjd, filters, flux, settings, *, faint_margin_mag=FAINT_M
         "mu_total": float(magnifications.sum()),
         "max_delay": max_delay,
         "area_arcsec2": area,
+        "area_contour_arcsec2": area_contour,
+        "mu_min": mu_min,
+        "n_draws": int(params["system.n_draws"]),
         "failed": failed,
         "ra": float(params["sky.ra"]),
         "dec": float(params["sky.dec"]),
@@ -272,6 +297,8 @@ def _reduce_parts(parts, partial, out, settings, seed, faint_margin_mag):
     num_samples = settings["num_samples"]
     reduction = {"faint_margin": faint_margin_mag, "reduce_commit": git_head(), "num_samples": num_samples,
                  **run_settings(settings)}
+    if reduction["sampling"] == "mu_bounded":
+        reduction |= {key: settings[key] for key in bound_settings()}
     schema = _SCHEMA.with_metadata({key: json.dumps(value) for key, value in reduction.items()})
     sample_id = 0
     with pq.ParquetWriter(partial, schema) as writer:

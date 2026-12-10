@@ -14,7 +14,8 @@ def test_classes_and_settings():
     assert SN_CLASSES == ("Ia", "II", "IIb", "IIn", "Ib", "Ic", "Ic-BL")
     setup = build_setup("Ia", z_max=1.2, tilt_sigma=False, n_nights=900)
     assert setup.settings == {"sn_class": "Ia", "z_min": 0.01, "z_max": 1.2, "tilt_sigma": False,
-                              "n_nights": 900, "rest_window": (-25.0, 110.0), "lf_model": "vincenzi21"}
+                              "n_nights": 900, "rest_window": (-25.0, 110.0), "lf_model": "vincenzi21",
+                              "sampling": "caustic"}
     with pytest.raises(ValueError):
         build_setup("Ibn")
 
@@ -90,3 +91,19 @@ def test_the_model_survives_pickling_to_a_worker():
     clone = cloudpickle.loads(cloudpickle.dumps(setup.model))
     state = clone.sample_parameters(num_samples=2, rng_info=np.random.default_rng(1))
     assert state["system"]["area"].shape == (2,)
+
+
+def test_a_bounded_setup_records_its_bound_and_wires_the_unlensed_peaks_into_the_lens():
+    from ztf_iv_forecasts.magnification_bound import bound_settings
+
+    setup = build_setup("IIn", mu_bounded=True)
+    assert setup.settings["sampling"] == "mu_bounded"
+    assert {key: setup.settings[key] for key in bound_settings()} == bound_settings()
+    assert not set(bound_settings()) & set(build_setup("IIn").settings)
+    system = setup.model.setters["macro_magnifications"].dependency
+    bound = system.setters["mu_min"].dependency
+    state = bound.sample_parameters(num_samples=3, rng_info=np.random.default_rng(2))     # no lens solve
+    assert {"unlensed", "mu_bound", "source", "lens_z"} <= set(state.states)
+    assert np.all(np.isfinite(state["unlensed"]["peak_mag_r"]))
+    caustic = build_setup("IIn").model.setters["macro_magnifications"].dependency
+    assert caustic.setters["mu_min"].value is None

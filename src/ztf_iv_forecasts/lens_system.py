@@ -22,6 +22,7 @@ from ztf_iv_forecasts.lens_population import (
     shear_from_quantiles,
     sigma_from_quantile,
 )
+from ztf_iv_forecasts.magnification_bound import system_bound
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +104,12 @@ class FlaggedCausticsStrongLensSystem(CausticsStrongLensSystem):
 
 @dataclass
 class LensNodes:
-    """The lens-population nodes a simulation reads parameters from."""
+    """The lens-population nodes a simulation reads parameters from.
+
+    ``mu_bound`` is the node of the magnification bound (label ``mu_bound``, outputs ``mu_need``,
+    ``mu_min`` and ``estimate_mc_area``, see ``magnification_bound.system_bound``) in a bounded build,
+    and None otherwise.
+    """
 
     lens_redshift: ParameterizedNode
     sigma: ParameterizedNode
@@ -113,6 +119,7 @@ class LensNodes:
     einstein_radius: ParameterizedNode
     mesh: ParameterizedNode
     system: FlaggedCausticsStrongLensSystem
+    mu_bound: ParameterizedNode | None = None
 
 
 def _uniform(node_label, output, high=1.0):
@@ -120,7 +127,7 @@ def _uniform(node_label, output, high=1.0):
     return NumpyRandomFunc("uniform", low=0.0, high=high, outputs=[output], node_label=node_label)
 
 
-def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True) -> LensNodes:
+def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True, unlensed_peaks=None) -> LensNodes:
     """Build the lens population and the lens system for a source redshift.
 
     Parameters
@@ -130,6 +137,15 @@ def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True) -> LensNodes:
     tilt_sigma : bool, optional
         Draw velocity dispersions from the sigma^4-weighted velocity dispersion
         function (``vdf_tilted``) instead of ``vdf``. Default: True.
+    unlensed_peaks : ParameterizedNode, optional
+        A node with outputs ``peak_mag_g``, ``peak_mag_r`` and ``peak_mag_i``, the supernova's
+        unlensed peak AB magnitudes (``unlensed_peak.UnlensedPeakMags``). If given, the build is
+        magnification-bounded: a node ``mu_bound`` turns them and the lens redshift into each system's
+        ``mu_min`` and ``estimate_mc_area`` (``magnification_bound.system_bound``), which the lens
+        system takes, so a system with a finite ``mu_min`` is drawn where the total magnification is at
+        least ``mu_min`` and reports a Monte Carlo area, and any other in caustic mode. It draws no
+        random numbers, so the draws of the other nodes are those of an unbounded build. Default: None,
+        the unbounded build (``mu_min`` unset, ``estimate_mc_area`` false for every system).
 
     Returns
     -------
@@ -185,6 +201,20 @@ def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True) -> LensNodes:
         node_label="mesh",
     )
 
+    if unlensed_peaks is None:
+        mu_bound, mu_min, estimate_mc_area = None, None, False
+    else:
+        mu_bound = FunctionNode(
+            system_bound,
+            peak_mag_g=unlensed_peaks.peak_mag_g,
+            peak_mag_r=unlensed_peaks.peak_mag_r,
+            peak_mag_i=unlensed_peaks.peak_mag_i,
+            lens_redshift=lens_z.lens_redshift,
+            outputs=["mu_need", "mu_min", "estimate_mc_area"],
+            node_label="mu_bound",
+        )
+        mu_min, estimate_mc_area = mu_bound.mu_min, mu_bound.estimate_mc_area
+
     cosmo = caustics_cosmology()
     lens = caustics.SinglePlane(
         cosmology=cosmo,
@@ -209,6 +239,8 @@ def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True) -> LensNodes:
         min_img_sep=mesh.min_img_sep,
         init_res=32,
         max_images=5,
+        mu_min=mu_min,
+        estimate_mc_area=estimate_mc_area,
         node_label="system",
     )
     return LensNodes(
@@ -220,4 +252,5 @@ def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True) -> LensNodes:
         einstein_radius=einstein_radius,
         mesh=mesh,
         system=system,
+        mu_bound=mu_bound,
     )

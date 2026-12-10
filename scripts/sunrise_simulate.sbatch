@@ -17,7 +17,8 @@
 # Optional variables: OVERWRITE=1 passes --overwrite (to resubmit a failed seed, which removes
 # that class and seed's old files); BATCH_SIZE=<n> passes --batch-size (lowers worker memory);
 # LF_MODEL=<name> passes --lf-model, the luminosity-function model of the core-collapse classes
-# (vincenzi21, the default, or goldstein19; an unknown name stops the task before anything is deleted).
+# (vincenzi21, the default, or goldstein19; an unknown name stops the task before anything is deleted);
+# MU_BOUNDED=1 passes --mu-bounded (the magnification-bounded sampling of source positions).
 set -euo pipefail
 
 missing=0
@@ -62,6 +63,9 @@ if [ "${OVERWRITE:-}" = "1" ]; then
 fi
 if [ -n "${BATCH_SIZE:-}" ]; then
     extra_args+=(--batch-size "$BATCH_SIZE")
+fi
+if [ "${MU_BOUNDED:-}" = "1" ]; then
+    extra_args+=(--mu-bounded)
 fi
 
 echo "Running $SN_CLASS seed $SLURM_ARRAY_TASK_ID ($NUM_SAMPLES systems) on $(hostname) with ${SLURM_CPUS_PER_TASK:-1} CPUs"

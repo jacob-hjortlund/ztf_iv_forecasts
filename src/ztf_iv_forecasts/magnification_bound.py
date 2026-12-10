@@ -72,6 +72,16 @@ def bounded_mu_min(mu_need) -> np.ndarray:
     return np.where(finite & (mu_min >= MU_FLOOR), mu_min, np.nan)[()]
 
 
+def system_bound(peak_mag_g, peak_mag_r, peak_mag_i, lens_redshift):
+    """The bound of each system from its unlensed peak magnitudes in g, r and i and its lens redshift:
+    ``(mu_need, mu_min, estimate_mc_area)``, with ``estimate_mc_area`` true exactly where ``mu_min`` is
+    set (finite), so that a system drawn in a magnification region gets a Monte Carlo area."""
+    peaks = np.stack([np.asarray(m, dtype=float) for m in (peak_mag_g, peak_mag_r, peak_mag_i)], axis=-1)
+    mu_need = needed_magnification(peaks, lens_redshift)
+    mu_min = bounded_mu_min(mu_need)
+    return mu_need, mu_min, np.isfinite(mu_min)
+
+
 def bound_settings() -> dict:
     """What a magnification-bounded run's metadata records about its bound: ``mu_cap``,
     ``mu_margin_mag``, ``mu_floor``, the absolute-magnitude cut ``m_cut`` and the deepest depth per

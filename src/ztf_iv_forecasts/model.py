@@ -11,10 +11,12 @@ from lightcurvelynx.survey_info import SurveyInfo
 
 from ztf_iv_forecasts.conditions import DEFAULT_LF_MODEL, SN_CLASSES
 from ztf_iv_forecasts.lens_system import build_lens_nodes
+from ztf_iv_forecasts.magnification_bound import bound_settings
 from ztf_iv_forecasts.sky import SkyPositionSampler, milky_way_dust
 from ztf_iv_forecasts.sources_cc import build_cc_source, check_lf_model
 from ztf_iv_forecasts.sources_ia import build_snia_source
 from ztf_iv_forecasts.survey import N_NIGHTS, REST_WINDOW, T0_MAX, T0_MIN, nightly_survey
+from ztf_iv_forecasts.unlensed_peak import UnlensedPeakMags
 from ztf_iv_forecasts.unresolved import UnresolvedStrongLensModel
 
 # Range of source redshifts. The survey table and the range of reference epochs are built for
@@ -34,7 +36,7 @@ class SimulationSetup:
 
 
 def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NIGHTS,
-                lf_model=DEFAULT_LF_MODEL) -> SimulationSetup:
+                lf_model=DEFAULT_LF_MODEL, mu_bounded=False) -> SimulationSetup:
     """Build the lensed model, the survey and the rest-frame window for one supernova class.
 
     The Milky Way dust is an observer-frame effect on the ``lensed`` model, so it dims the
@@ -55,6 +57,11 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
         The luminosity-function model of the core-collapse classes, one of ``conditions.LF_MODELS``
         (see ``sources_cc``). It is checked, and recorded in the settings, for SN Ia too, whose source
         it leaves unchanged. Default: ``"vincenzi21"``.
+    mu_bounded : bool, optional
+        Draw each system's source position where the total magnification is at least a minimum set
+        from the supernova's unlensed peak magnitudes (node ``unlensed``) and the lens redshift (node
+        ``mu_bound``), as ``magnification_bound`` describes, or inside the caustics where that minimum
+        is unset. Default: False, every source position inside the caustics.
 
     Returns
     -------
@@ -87,7 +94,13 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
     else:
         source = build_cc_source(sn_class, lf_model=lf_model, **source_params)
 
-    lens = build_lens_nodes(source_z.redshift, tilt_sigma=tilt_sigma)
+    rest_window = REST_WINDOW[sn_class]
+    survey = nightly_survey(n_nights)
+    if mu_bounded:
+        unlensed = UnlensedPeakMags(source, survey.passbands, rest_window, node_label="unlensed")
+    else:
+        unlensed = None
+    lens = build_lens_nodes(source_z.redshift, tilt_sigma=tilt_sigma, unlensed_peaks=unlensed)
     lensed = UnresolvedStrongLensModel(
         source,
         macro_magnifications=lens.system.macro_magnifications,
@@ -98,7 +111,6 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
     _, mw_dust = milky_way_dust(sky.ra, sky.dec)
     lensed.add_effect(mw_dust)
 
-    rest_window = REST_WINDOW[sn_class]
     settings = {
         "sn_class": sn_class,
         "z_min": Z_MIN,
@@ -107,5 +119,8 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
         "n_nights": n_nights,
         "rest_window": rest_window,
         "lf_model": lf_model,
+        "sampling": "mu_bounded" if mu_bounded else "caustic",
     }
-    return SimulationSetup(model=lensed, survey=nightly_survey(n_nights), rest_window=rest_window, settings=settings)
+    if mu_bounded:
+        settings |= bound_settings()
+    return SimulationSetup(model=lensed, survey=survey, rest_window=rest_window, settings=settings)

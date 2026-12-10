@@ -89,3 +89,15 @@ def test_the_minimum_is_the_needed_magnification_less_the_margin_below_the_cap()
         many = bounded_mu_min(np.array([100.0, 1000.0, 5.0, np.inf, np.nan]))
     np.testing.assert_allclose(many, [100.0 / MARGIN, MU_CAP, np.nan, np.nan, np.nan])
     assert np.ndim(bounded_mu_min(100.0)) == 0
+
+
+def test_the_bound_of_a_system_from_its_unlensed_peaks_and_lens_redshift():
+    from ztf_iv_forecasts.magnification_bound import system_bound
+
+    far = magnitude_limits(FAR)
+    g, r, i = _unlensed([40.0, 90.0, None], far)
+    mu_need, mu_min, estimate = system_bound(g, r, i, FAR)
+    assert mu_need == pytest.approx(40.0) and mu_min == pytest.approx(40.0 / MARGIN) and estimate
+    many = system_bound(np.array([g, 15.0]), np.array([r, 15.0]), np.array([i, 15.0]), np.array([FAR, FAR]))
+    assert many[0][1] < 1.0 and np.isnan(many[1][1])                 # a bright supernova: caustic mode
+    assert many[2].tolist() == [True, False]

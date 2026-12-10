@@ -12,6 +12,7 @@ from lightcurvelynx.models.caustics_lens_system import CausticsStrongLensSystem
 from ztf_iv_forecasts import reduce as rd
 from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share
 from ztf_iv_forecasts.simulate import run
+from ztf_iv_forecasts.weights import rate_weight
 
 
 def test_dense_light_curve_aligns_filters_on_nights():
@@ -92,6 +93,7 @@ def _system(*, failed, area, num_images, delays, peak_flux):
               "einstein_radius.Rein": 1.0, "axis_ratio.q": 0.7, "shear.gamma": 0.03,
               "system.num_images": num_images, "system.macro_magnifications": np.array([2.0, 0.5, 0.0, 0.0, 0.0]) * (num_images > 0),
               "system.time_delays": np.array(delays), "system.area": area, "system.failed": failed,
+              "system.n_draws": 0 if failed else 3, "system.mc_area": np.nan, "system.mu_min": None,
               "sky.ra": 150.0, "sky.dec": 20.0, "mw_ebv.ebv": 0.02, "explosion.t0": 60300.0,
               "stretch.x1": 0.1, "colour.c": 0.0,
               "system.image_x": np.where(np.arange(5) < num_images, [0.9, -0.4, 0.0, 0.0, 0.0], np.nan),
@@ -106,6 +108,7 @@ def test_a_failed_system_keeps_a_row_but_no_weight_or_flux():
     row = rd.reduce_row(*_system(failed=True, area=np.nan, num_images=0, delays=[np.nan] * 5, peak_flux=0.0), SETTINGS)
     assert row["failed"] and not row["kept"] and row["weight"] == 0.0 and np.isfinite(row["weight_sis"])
     assert row["mu_total"] == 0.0 and row["max_delay"] == 0.0 and len(row["flux_g"]) == 0
+    assert row["n_draws"] == 0 and np.isnan(row["mu_min"]) and np.isnan(row["area_contour_arcsec2"])
     assert np.isnan(row["t_peak"]) and not row["window_truncated"]
     assert all(len(row[name]) == 0 for name in ("image_mu", "image_delay", "image_x", "image_y"))
 
@@ -137,6 +140,31 @@ def test_core_collapse_parameters_are_read_when_present():
     assert row["sn_class"] == "II" and row["weight"] > 0.0
     assert row["template_index"] == 7 and row["host_av"] == 0.4 and row["mag_shift"] == -0.2
     assert np.isnan(row["x1"]) and np.isnan(row["c"])
+
+
+def test_a_caustic_mode_row_is_weighted_by_the_caustic_area():
+    row = rd.reduce_row(*_system(failed=False, area=1.3, num_images=2, delays=NEAR, peak_flux=1e6), SETTINGS)
+    assert row["area_arcsec2"] == row["area_contour_arcsec2"] == 1.3 and np.isnan(row["mu_min"]) and row["n_draws"] == 3
+    assert row["weight"] == pytest.approx(rate_weight("Ia", 0.5, 250.0, 1.3, z_min=0.01, z_max=2.0, tilted=True))
+
+
+def test_a_row_drawn_in_a_magnification_region_is_weighted_by_its_monte_carlo_area():
+    params, mjd, filters, flux = _system(failed=False, area=0.06, num_images=2, delays=NEAR, peak_flux=1e6)
+    params |= {"system.mu_min": 12.5, "system.mc_area": 0.05, "system.n_draws": 17}
+    row = rd.reduce_row(params, mjd, filters, flux, SETTINGS)
+    assert (row["mu_min"], row["area_arcsec2"], row["area_contour_arcsec2"], row["n_draws"]) == (12.5, 0.05, 0.06, 17)
+    assert row["weight"] == pytest.approx(rate_weight("Ia", 0.5, 250.0, 0.05, z_min=0.01, z_max=2.0, tilted=True))
+    assert row["kept"]
+
+
+def test_a_singly_imaged_row_keeps_its_weight_but_is_never_kept():
+    one = [0.0, np.nan, np.nan, np.nan, np.nan]
+    params, mjd, filters, flux = _system(failed=False, area=0.06, num_images=1, delays=one, peak_flux=1e7)
+    params |= {"system.mu_min": 12.5, "system.mc_area": 0.05, "system.macro_magnifications": np.array([14.0, 0, 0, 0, 0])}
+    row = rd.reduce_row(params, mjd, filters, flux, SETTINGS)
+    assert row["num_images"] == 1 and row["peak_mag_r"] < 20.0             # far brighter than any depth
+    assert not row["kept"] and row["night0"] == -1 and len(row["flux_r"]) == 0
+    assert row["weight"] == pytest.approx(rate_weight("Ia", 0.5, 250.0, 0.05, z_min=0.01, z_max=2.0, tilted=True))
 
 
 FAILED = {"failed": True, "area": np.nan, "num_images": 0, "delays": [np.nan] * 5, "peak_flux": 0.0}
@@ -190,7 +218,19 @@ def test_the_table_records_its_reduction(tmp_path):
     assert meta["faint_margin"] == 1.2 and meta["num_samples"] == 2
     assert isinstance(meta["reduce_commit"], str) and len(meta["reduce_commit"]) == 40
     assert meta["lf_model"] == "vincenzi21"            # a run's metadata without the key: the only model then
+    assert meta["sampling"] == "caustic" and "mu_cap" not in meta
     assert len(rd.load_reduced([reduced])) == 2
+    schema = pq.read_schema(reduced)
+    assert schema.field("mu_min").type == schema.field("area_contour_arcsec2").type == pa.float64()
+    assert schema.field("n_draws").type == pa.int64()
+
+
+def test_the_table_of_a_bounded_run_records_its_bound(tmp_path):
+    bound = {"mu_cap": 30.0, "mu_margin_mag": 1.5, "mu_floor": 3.0, "m_cut": -20.5,
+             "deepest_depth": {"g": 21.6, "r": 21.4, "i": 21.3}}
+    _write_run(tmp_path, 1, [[0.1, 0.2]], settings=SETTINGS | {"sampling": "mu_bounded"} | bound)
+    meta = {key.decode(): json.loads(value) for key, value in pq.read_schema(rd.reduce_run(tmp_path, "Ia", 1)).metadata.items()}
+    assert meta["sampling"] == "mu_bounded" and {key: meta[key] for key in bound} == bound
 
 
 def test_the_table_records_the_luminosity_function_model_of_its_run(tmp_path):
@@ -240,3 +280,26 @@ def test_the_command_exits_with_status_3_above_the_failure_gate(tmp_path, caplog
     assert df["failed"].tolist() == [False, True, False] and share > FAILURE_GATE
     assert f"1 of 3 systems failed, carrying {share:.4g} of the summed weight_sis" in caplog.text
     assert "failure gate" in capsys.readouterr().err
+
+
+@pytest.mark.slow
+def test_a_bounded_run_draws_each_system_in_its_region_and_weights_it_by_the_area_it_was_drawn_from(tmp_path):
+    run("Ia", 10, 3, tmp_path, num_jobs=1, mu_bounded=True)
+    params = {int(i): row["params"] for i, (_, row) in enumerate(npd.read_parquet(tmp_path / "Ia_seed3.parquet").iterrows())}
+    df = rd.load_reduced([rd.reduce_run(tmp_path, "Ia", 3)])
+    settings = {"z_min": 0.01, "z_max": 2.0, "tilted": True}
+    region = np.isfinite(df["mu_min"].to_numpy())
+    assert 0 < region.sum() < len(df) and not df["failed"].any()           # both modes, no failure
+    for i, row in df.iterrows():
+        p = params[i]
+        assert row["area_contour_arcsec2"] == p["system.area"] and row["n_draws"] == p["system.n_draws"] >= 1
+        if region[i]:
+            assert p["system.mu_min"] == row["mu_min"] and 3.0 <= row["mu_min"] <= 30.0
+            assert row["image_mu"].sum() >= 0.98 * row["mu_min"]
+            assert np.isfinite(p["system.mc_area"]) and row["area_arcsec2"] == p["system.mc_area"] > 0.0
+        else:
+            assert row["area_arcsec2"] == p["system.area"] and np.isnan(p["system.mc_area"])
+        want = rate_weight("Ia", row["z_source"], row["sigma_vd"], row["area_arcsec2"], **settings)
+        assert row["weight"] == pytest.approx(float(want), rel=1e-12)
+        if row["num_images"] < 2:
+            assert not row["kept"]

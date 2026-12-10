@@ -3,9 +3,11 @@ import logging
 import numpy as np
 import pytest
 
+from lightcurvelynx.base_models import FunctionNode
 from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
 from lightcurvelynx.models.caustics_lens_system import CausticsStrongLensSystem
 from ztf_iv_forecasts.lens_system import FlaggedCausticsStrongLensSystem, build_lens_nodes
+from ztf_iv_forecasts.magnification_bound import system_bound
 
 
 def _nodes(**kwargs):
@@ -106,3 +108,31 @@ def test_a_solver_failure_of_any_type_is_flagged_and_leaves_other_systems_unchan
     for i in (0, 2):
         assert got["area"][i] == clean_systems["area"][i]
         np.testing.assert_array_equal(got["macro_magnifications"][i], clean_systems["macro_magnifications"][i])
+
+
+def _three_peaks(u):
+    """Stand-in unlensed peak magnitudes in g, r and i, from one uniform draw on [17, 27)."""
+    return u, u + 0.3, u + 0.6
+
+
+def test_a_bounded_lens_system_takes_its_minimum_from_the_unlensed_peaks():
+    zs = NumpyRandomFunc("uniform", low=0.3, high=1.5, outputs=["redshift"], node_label="source_z")
+    u = NumpyRandomFunc("uniform", low=17.0, high=27.0, outputs=["u"], node_label="peak_u")
+    peaks = FunctionNode(_three_peaks, u=u.u, outputs=["peak_mag_g", "peak_mag_r", "peak_mag_i"], node_label="unlensed")
+    nodes = build_lens_nodes(zs.redshift, unlensed_peaks=peaks)
+    assert nodes.system.setters["mu_min"].dependency is nodes.mu_bound
+    assert nodes.system.setters["estimate_mc_area"].dependency is nodes.mu_bound
+    state = nodes.mu_bound.sample_parameters(num_samples=2000, rng_info=np.random.default_rng(0))   # no lens solve
+    bound = state["mu_bound"]
+    want = system_bound(state["unlensed"]["peak_mag_g"], state["unlensed"]["peak_mag_r"], state["unlensed"]["peak_mag_i"],
+                        state["lens_z"]["lens_redshift"])
+    np.testing.assert_array_equal(bound["mu_need"], want[0])
+    np.testing.assert_array_equal(bound["mu_min"], want[1])
+    np.testing.assert_array_equal(bound["estimate_mc_area"], np.isfinite(want[1]))
+    assert 0 < np.isnan(bound["mu_min"]).sum() < 2000 and np.nanmax(bound["mu_min"]) == 30.0   # both modes, capped
+
+
+def test_an_unbounded_lens_system_leaves_the_minimum_unset():
+    nodes = _nodes()
+    assert nodes.mu_bound is None
+    assert nodes.system.setters["mu_min"].value is None and nodes.system.setters["estimate_mc_area"].value is False
