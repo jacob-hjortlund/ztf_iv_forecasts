@@ -575,11 +575,12 @@ Read in full for this design unless noted.
 
 ## Amendments of 2026-12-10
 
-Four changes, A to D, asked for by the author on 10 December 2026, after the overnight pilot; D was
-asked for the same day, after the review of A to C. They are additions: the sections above are left as they were, and where an amendment supersedes one of them
-it says so. Each decision is marked **(author)** when the author made it and **(implementation)**
-when it was made in building the change (by the controller who wrote the brief, or by the builder).
-With every option at its default, the simulation draws exactly what it drew before (the same node
+Five changes, A to E, asked for by the author on 10 December 2026, after the overnight pilot; D and E
+were asked for the same day, after the review of A to C. They are additions: the sections above are
+left as they were, and where an amendment supersedes one of them it says so. Each decision is marked
+**(author)** when the author made it and **(implementation)** when it was made in building the change
+(by the controller who wrote the brief, or by the builder). With the `vincenzi21` luminosity functions
+and every other option at its default, the simulation draws exactly what it drew before (the same node
 labels and order of random draws), apart from the recalibrated reddening of A; a test pins this
 against draws recorded at commit 5359725 (exactly, except the floating-point outputs of the lens solve,
 which it compares to a relative 1e-6 since they can differ in their last bits between machines).
@@ -600,7 +601,8 @@ Fitzpatrick (1999) law at R_V = 3.1, which section 5.6 already applies, E(B-V) =
 ### B. The Goldstein et al. 2019 luminosity functions, as an option
 
 A second luminosity-function model for the core-collapse classes, chosen by name: `lf_model =
-"vincenzi21"`, the default and the recipe of section 5.5, unchanged **(author)**, or `"goldstein19"`.
+"vincenzi21"`, the recipe of section 5.5, unchanged **(author)**, or `"goldstein19"`. `vincenzi21` was
+the default when the option was added; `goldstein19` is the default since part E.
 The values are those of Goldstein, Nugent & Goobar 2019 (arXiv:1809.10147), Table 1: Gaussian in
 the peak absolute magnitude, rest-frame Bessell B, Vega system.
 
@@ -676,9 +678,9 @@ the lens node's `mu_min` is known before it draws the source position:
 3. **The minimum.** `mu_min = min(MU_CAP, mu_need / 10 ** (0.4 * MU_MARGIN_MAG))` with `MU_CAP = 30`
    **(author)** and `MU_MARGIN_MAG = 1.5`, the margin the reduction keeps below the deepest depth, so
    that noise and the approximations of step 1 cannot push an identifiable system under the bound
-   **(implementation)**. Where `mu_min` is below `MU_FLOOR = 3` or not finite, the system is drawn in
-   the default caustic mode: below about 2 the region would not be bounded, and at 3 the trial's
-   regions were exact **(implementation)**.
+   **(implementation)**; the default is 0.5 mag since part E. Where `mu_min` is below `MU_FLOOR = 3` or
+   not finite, the system is drawn in the default caustic mode: below about 2 the region would not be
+   bounded, and at 3 the trial's regions were exact **(implementation)**.
 4. **The lens node** gets that `mu_min`, and `estimate_mc_area` true for the systems drawn in a
    magnification region **(implementation)**. These steps draw no random numbers, so the source and
    lens of every system are those of the unbounded run with the same seed; only the source position
@@ -719,7 +721,8 @@ its effective sample size, the largest share and the convergence tables.
 
 **The margin as a run option (implementation).** The margin of step 3 is a run option:
 `mu_min = min(MU_CAP, mu_need / 10 ** (0.4 * m))` with the margin m from `--mu-margin-mag`
-(`MU_MARGIN_MAG=<mag>` in the job script, both only with the bounded sampling), 1.5 mag by default. It
+(`MU_MARGIN_MAG=<mag>` in the job script, both only with the bounded sampling), 0.5 mag by default
+since part E (1.5 mag when the option was added). It
 must be finite and at least 0.5 mag (`conditions.MIN_MARGIN_MAG`, which is also the smallest margin the
 report accepts after a brightening shift, so a run at the minimum passes the report without one); any
 other value is refused before anything is deleted or simulated. The run metadata and the reduced
@@ -743,7 +746,7 @@ effective sample of bright systems per simulated system, against the unbounded s
 | Ic | 16.9 | 54.8 | 73.2 | 93.3 |
 | Ic-BL | 4.4 | 10.7 | 15.6 | 25.1 |
 
-The choice of the margin is the author's. With the default margin a bounded run draws what it drew
+The choice of the margin is the author's. With a margin of 1.5 mag a bounded run draws what it drew
 before the option existed (a test pins the bound's draws recorded at commit 7bc4716).
 
 **The validation run.** With the code of commit 76fb6c6, 16 workers and 125 systems per batch: SN Ia,
@@ -825,7 +828,7 @@ sample grew 3.0 times for the bright rate (148.5 against 49.5, next to the estim
 above) and 1.5 times for the identified rate (35.3 against 23.1). Most of the variance of the bounded
 SN Ia identified rate sits in systems drawn in caustic mode (81% of the sum of squared contributions)
 and in systems that need a total magnification between 6 and 12 (77%), just under the 11.9 at which
-the default bound starts to draw in a region.
+the bound with a margin of 1.5 mag starts to draw in a region.
 
 ### D. Several detections brighter than the cut **(author)**
 
@@ -834,10 +837,21 @@ The author asked on 10 December 2026 for a setting `min_brighter_than_cut` of th
 so far number at least `min_detections`, cover at least `min_filters` filters, span at least
 `min_span_days` days and include at least `min_brighter_than_cut` detections brighter than `m_cut` at
 the lens distance modulus (in any filter). This supersedes the rule of section 6.4, one detection
-brighter than the cut, which is the value 1; 0 switches the magnitude requirement off. The report's option
-`--min-brighter-than-cut N` (`MIN_BRIGHTER_THAN_CUT=N` with `scripts/run_report.sh`) changes it, and a
-magnification-bounded class is refused with a value below 1, since its bound was drawn for systems
-that pass the cut **(implementation)**. Every identified rate quoted in the documents of 2026-12-09 and
-2026-12-10, both validation paragraphs above included, used 1. Reports written from now on record the
-value under `cuts` in `report_meta.json`; a report without the key used 1. Nothing was rerun for this
-change (the author's instruction).
+brighter than the cut, which is the value 1; 0 switches the magnitude requirement off. The report's
+option `--min-brighter-than-cut N` (`MIN_BRIGHTER_THAN_CUT=N` with `scripts/run_report.sh`) changes it,
+and a magnification-bounded class is refused with a value below 1, since its bound was drawn for
+systems that pass the cut **(implementation)**. Every identified rate quoted in the documents of
+2026-12-09 and 2026-12-10, both validation paragraphs above included, used 1. Reports written from now
+on record the value under `cuts` in `report_meta.json`; a report without the key used 1. Nothing was
+rerun for this change (the author's instruction).
+
+### E. New defaults: the Goldstein et al. functions and a margin of 0.5 mag **(author)**
+
+The author asked on 10 December 2026 for two new defaults. The luminosity-function model of the
+core-collapse classes is `goldstein19` by default (`conditions.DEFAULT_LF_MODEL`; `--lf-model`, and
+`LF_MODEL` in the job script, still choose `vincenzi21`). The margin of the magnification bound is
+0.5 mag by default (`magnification_bound.MU_MARGIN_MAG`, set to the smallest margin allowed,
+`conditions.MIN_MARGIN_MAG`; `--mu-margin-mag`, and `MU_MARGIN_MAG` in the job script, still choose a
+larger one). A margin of m allows brightening shifts down to -(m - 0.5) mag, so with the default margin
+the report accepts no brightening `--class-mag-shift` on a bounded sample. This change was made without
+a test run and without a review, on the author's instruction.

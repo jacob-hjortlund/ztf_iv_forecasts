@@ -17,9 +17,9 @@
 # Optional variables: OVERWRITE=1 passes --overwrite (to resubmit a failed seed, which removes
 # that class and seed's old files); BATCH_SIZE=<n> passes --batch-size (lowers worker memory);
 # LF_MODEL=<name> passes --lf-model, the luminosity-function model of the core-collapse classes
-# (vincenzi21, the default, or goldstein19; an unknown name stops the task before anything is deleted);
+# (goldstein19, the default, or vincenzi21; an unknown name stops the task before anything is deleted);
 # MU_BOUNDED=1 passes --mu-bounded (the magnification-bounded sampling of source positions);
-# MU_MARGIN_MAG=<mag> passes --mu-margin-mag, the margin of the bound (default 1.5, at least 0.5), and
+# MU_MARGIN_MAG=<mag> passes --mu-margin-mag, the margin of the bound (default 0.5, the smallest allowed), and
 # only together with MU_BOUNDED=1 (it is ignored, with a warning, otherwise).
 set -euo pipefail
 
@@ -80,7 +80,7 @@ echo "Output: $OUT_DIR"
 
 python -u -m ztf_iv_forecasts.simulate --sn-class "$SN_CLASS" --num-samples "$NUM_SAMPLES" \
     --seed "$SLURM_ARRAY_TASK_ID" --out "$OUT_DIR" --num-jobs "${SLURM_CPUS_PER_TASK:-1}" \
-    --lf-model "${LF_MODEL:-vincenzi21}" ${extra_args[@]+"${extra_args[@]}"}
+    --lf-model "${LF_MODEL:-goldstein19}" ${extra_args[@]+"${extra_args[@]}"}
 
 python -u -m ztf_iv_forecasts.reduce --run-dir "$OUT_DIR" --sn-class "$SN_CLASS" \
     --seed "$SLURM_ARRAY_TASK_ID" --delete-parts

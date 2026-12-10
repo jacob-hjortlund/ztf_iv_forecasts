@@ -9,10 +9,11 @@ from the supernova's unlensed peak magnitudes before the position is drawn:
    of ``10 ** (0.4 * (m_unl_f - lim_f))`` with the limits of ``magnitude_limits``.
 2. ``bounded_mu_min``: ``mu_min = min(MU_CAP, mu_need / 10 ** (0.4 * mu_margin_mag))``, or NaN (the
    source drawn inside the caustics, as in the default mode) where that is below ``MU_FLOOR`` or not
-   finite. The margin ``mu_margin_mag`` is a run option, ``MU_MARGIN_MAG`` by default and at least
-   ``conditions.MIN_MARGIN_MAG``: a smaller margin draws more systems in a region and spends more of
-   each region's draws where the system is bright, but leaves less room for a brightening
-   ``--class-mag-shift`` in the report (a margin m allows shifts down to -(m - MIN_MARGIN_MAG) mag).
+   finite. The margin ``mu_margin_mag`` is a run option, at least ``conditions.MIN_MARGIN_MAG``, and
+   ``MU_MARGIN_MAG``, that smallest margin of 0.5 mag, by default: a smaller margin draws more systems in
+   a region and spends more of each region's draws where the system is bright, but leaves less room for
+   a brightening ``--class-mag-shift`` in the report (a margin m allows shifts down to
+   -(m - MIN_MARGIN_MAG) mag, so the default allows none).
 
 A system needs ``mu_total >= mu_need`` to be bright in some filter, since its lensed peak is at most
 ``mu_total`` times its unlensed one, so a draw that leaves out the positions below ``mu_min`` loses no
@@ -34,10 +35,11 @@ from ztf_iv_forecasts.cosmology import distmod
 # at 100 and above.
 MU_CAP = 30.0
 # The default margin, in magnitudes, by which mu_min lies below the needed magnification, so that noise
-# and the approximations of the unlensed peaks cannot push an identifiable system under the bound; the
-# same margin the reduction keeps below the deepest depth (reduce.FAINT_MARGIN_MAG). A run may choose
-# another, of at least conditions.MIN_MARGIN_MAG.
-MU_MARGIN_MAG = 1.5
+# and the approximations of the unlensed peaks cannot push an identifiable system under the bound: the
+# smallest margin allowed, conditions.MIN_MARGIN_MAG (0.5 mag), the author's choice of 10 December 2026.
+# In the pilot the noise needed about 0.2 mag of a margin. With this default the report accepts no
+# brightening --class-mag-shift on a bounded sample; a run may choose a larger margin.
+MU_MARGIN_MAG = MIN_MARGIN_MAG
 # The smallest mu_min of a magnification region: below about 2 the region would not be bounded, and at
 # 3 the trial's regions were exact. A system whose mu_min would be lower is drawn in caustic mode.
 MU_FLOOR = 3.0

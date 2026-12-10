@@ -151,12 +151,12 @@ def test_the_command_line_passes_the_luminosity_function_model_and_the_bound(tmp
     monkeypatch.setattr(simulate, "run", lambda *args, **kwargs: calls.append(kwargs) or [])
     base = ["--sn-class", "II", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path)]
     main(base)
-    main([*base, "--lf-model", "goldstein19"])
+    main([*base, "--lf-model", "vincenzi21"])
     main([*base, "--mu-bounded"])
     main([*base, "--mu-bounded", "--mu-margin-mag", "0.75"])
-    assert [call["lf_model"] for call in calls] == ["vincenzi21", "goldstein19", "vincenzi21", "vincenzi21"]
+    assert [call["lf_model"] for call in calls] == ["goldstein19", "vincenzi21", "goldstein19", "goldstein19"]
     assert [call["mu_bounded"] for call in calls] == [False, False, True, True]
-    assert [call["mu_margin_mag"] for call in calls] == [1.5, 1.5, 1.5, 0.75]
+    assert [call["mu_margin_mag"] for call in calls] == [0.5, 0.5, 0.5, 0.75]
 
 
 def test_the_command_line_refuses_a_margin_without_the_bound(tmp_path, monkeypatch, capsys):
@@ -173,13 +173,13 @@ def test_a_run_records_its_luminosity_function_model_and_sampling(tmp_path, monk
 
     monkeypatch.setattr(simulate, "simulate_lightcurves", fake_simulate)
     monkeypatch.delenv("PYTHONPATH", raising=False)
-    run("IIn", 2, 4, tmp_path, lf_model="goldstein19", mu_bounded=True)
-    run("IIn", 2, 5, tmp_path)
+    run("IIn", 2, 4, tmp_path, lf_model="vincenzi21", mu_bounded=True)
+    run("IIn", 2, 5, tmp_path)                                    # names no model: the default, goldstein19
     bounded = json.loads((tmp_path / "IIn_seed4_meta.json").read_text())
     plain = json.loads((tmp_path / "IIn_seed5_meta.json").read_text())
-    assert bounded["lf_model"] == "goldstein19" and plain["lf_model"] == "vincenzi21"
+    assert bounded["lf_model"] == "vincenzi21" and plain["lf_model"] == "goldstein19"
     assert bounded["sampling"] == "mu_bounded" and plain["sampling"] == "caustic"
-    assert (bounded["mu_cap"], bounded["mu_margin_mag"], bounded["mu_floor"], bounded["m_cut"]) == (30.0, 1.5, 3.0, -20.5)
+    assert (bounded["mu_cap"], bounded["mu_margin_mag"], bounded["mu_floor"], bounded["m_cut"]) == (30.0, 0.5, 3.0, -20.5)
     assert bounded["deepest_depth"] == pytest.approx({"g": 21.6326, "r": 21.4026, "i": 21.2726}, abs=1e-4)
     assert "mu_cap" not in plain
     run("IIn", 2, 6, tmp_path, mu_bounded=True, mu_margin_mag=0.75)
@@ -234,11 +234,11 @@ def _run_job_script(tmp_path, **variables):
 
 def test_the_job_script_passes_the_luminosity_function_model(tmp_path):
     simulate_call, reduce_call = _run_job_script(tmp_path)
-    assert "-m ztf_iv_forecasts.simulate --sn-class IIn" in simulate_call and "--lf-model vincenzi21" in simulate_call
+    assert "-m ztf_iv_forecasts.simulate --sn-class IIn" in simulate_call and "--lf-model goldstein19" in simulate_call
     assert "-m ztf_iv_forecasts.reduce" in reduce_call
     assert "--mu-bounded" not in simulate_call
-    simulate_call, _ = _run_job_script(tmp_path, LF_MODEL="goldstein19")
-    assert "--lf-model goldstein19" in simulate_call
+    simulate_call, _ = _run_job_script(tmp_path, LF_MODEL="vincenzi21")
+    assert "--lf-model vincenzi21" in simulate_call
 
 
 def test_the_job_script_passes_the_magnification_bound_when_asked(tmp_path):

@@ -33,11 +33,17 @@ CC_CLASSES = ("II", "IIb", "IIn", "Ib", "Ic", "Ic-BL")
 SN_CLASSES = ("Ia",) + CC_CLASSES
 
 # The luminosity-function models of the core-collapse classes, chosen by name for a run (see
-# sources_cc.py): "vincenzi21", the default, calibrates every class to the Li et al. 2011 functions in
-# Bessell R after host dust as Vincenzi et al. 2021 do; "goldstein19" draws each class's peak Bessell B
-# magnitude before host dust from the Gaussian functions of Goldstein et al. 2019. SN Ia ignores it.
+# sources_cc.py): "vincenzi21" calibrates every class to the Li et al. 2011 functions in Bessell R after
+# host dust as Vincenzi et al. 2021 do; "goldstein19", the default (the author's choice of 10 December
+# 2026), draws each class's peak Bessell B magnitude before host dust from the Gaussian functions of
+# Goldstein et al. 2019. SN Ia ignores it.
 LF_MODELS = ("vincenzi21", "goldstein19")
-DEFAULT_LF_MODEL = LF_MODELS[0]
+DEFAULT_LF_MODEL = "goldstein19"
+# The model of a run whose record has no lf_model: it was made before the option existed, when
+# "vincenzi21" was the only model. This is not the default of a new run (DEFAULT_LF_MODEL); the
+# reduction, the report and the pilot summary use it to fill in a missing key
+# (reduced_io.RUN_SETTING_DEFAULTS).
+LEGACY_LF_MODEL = "vincenzi21"
 
 # How a run draws the source position of each lens system: "caustic", the default, uniformly inside
 # the caustics; "mu_bounded", uniformly where the total magnification is at least a minimum set per

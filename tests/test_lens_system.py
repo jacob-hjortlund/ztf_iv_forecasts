@@ -147,6 +147,6 @@ def test_the_margin_reaches_the_bound_node():
     want = system_bound(state["unlensed"]["peak_mag_g"], state["unlensed"]["peak_mag_r"], state["unlensed"]["peak_mag_i"],
                         state["lens_z"]["lens_redshift"], mu_margin_mag=0.75)
     np.testing.assert_array_equal(state["mu_bound"]["mu_min"], want[1])
-    default = build_lens_nodes(zs.redshift, unlensed_peaks=peaks).mu_bound.sample_parameters(
+    wider = build_lens_nodes(zs.redshift, unlensed_peaks=peaks, mu_margin_mag=1.5).mu_bound.sample_parameters(
         num_samples=500, rng_info=np.random.default_rng(0))
-    assert np.isfinite(state["mu_bound"]["mu_min"]).sum() > np.isfinite(default["mu_bound"]["mu_min"]).sum()
+    assert np.isfinite(state["mu_bound"]["mu_min"]).sum() > np.isfinite(wider["mu_bound"]["mu_min"]).sum()

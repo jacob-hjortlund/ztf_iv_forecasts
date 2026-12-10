@@ -200,14 +200,14 @@ Repeat with `--array=1-50` and `SN_CLASS=II` and so on. A missing variable or du
 the task at the start with a message naming it.
 
 Three optional variables choose what is simulated; unset, each leaves its default (the
-`vincenzi21` model, the caustic sampling and, with the bounded sampling, a margin of 1.5 mag), and with
-the defaults a seed draws what it drew before they existed, apart from the Milky Way reddening, which
-was recalibrated in the same change (section 1): a seed's E(B-V) values are now 0.86 times those of an
-earlier run.
+`goldstein19` model, the caustic sampling and, with the bounded sampling, a margin of 0.5 mag). With
+`LF_MODEL=vincenzi21` and the caustic sampling a seed draws what it drew before the variables existed,
+apart from the Milky Way reddening, which was recalibrated in the same change (section 1): a seed's
+E(B-V) values are now 0.86 times those of an earlier run.
 
 - `LF_MODEL=<name>` passes `--lf-model`: the luminosity-function model of the core-collapse classes.
-  `vincenzi21` (the default) calibrates each class to the Li et al. 2011 functions in Bessell R after
-  host dust, as Vincenzi et al. 2021 do (design, section 5.5). `goldstein19` draws each class's peak
+  `vincenzi21` calibrates each class to the Li et al. 2011 functions in Bessell R after host dust, as
+  Vincenzi et al. 2021 do (design, section 5.5). `goldstein19` (the default) draws each class's peak
   Bessell B (Vega) absolute magnitude before host dust from the Gaussian functions of Goldstein et
   al. 2019, Table 1 (II from IIP and IIL, mixed with the Li et al. 2011 shares; IIn from IIn; IIb, Ib,
   Ic and Ic-BL from Ib/c), scales the drawn template so that its own B-band peak equals it, and
@@ -217,7 +217,7 @@ earlier run.
   (design, "Amendments of 2026-12-10"). Each system's lens node draws the source where the total
   magnification is at least `mu_min`, set from the supernova's unlensed peak magnitudes and the lens
   redshift so that no system the deepest strategy could identify is left out (with a margin of
-  1.5 mag by default, capped at 30), and weights it by the Monte Carlo area of that region; a system
+  0.5 mag by default, capped at 30), and weights it by the Monte Carlo area of that region; a system
   whose `mu_min` would be below 3 is drawn inside the caustics as usual.
 - `MU_MARGIN_MAG=<mag>` passes `--mu-margin-mag`, the margin of the bound, and only together with
   `MU_BOUNDED=1` (without it the script ignores the variable with a warning, and the command line
@@ -260,12 +260,15 @@ this would mean a change in lightcurvelynx or caustics).
 **The margin of the bound.** A system's minimum magnification is `mu_min = min(30, mu_need / 10 **
 (0.4 * margin))`, where `mu_need` is the magnification at which it could just be bright enough for the
 deepest strategy and the absolute-magnitude cut; below 3 the system is drawn in caustic mode. The
-margin is 1.5 mag unless `MU_MARGIN_MAG` (`--mu-margin-mag`) sets another; it must be finite and at
-least 0.5 mag (`conditions.MIN_MARGIN_MAG`), or the run stops before anything is deleted. The run's
+margin is 0.5 mag, the smallest allowed (`conditions.MIN_MARGIN_MAG`), unless `MU_MARGIN_MAG`
+(`--mu-margin-mag`) sets another; it must be finite and at least 0.5 mag, or the run stops before
+anything is deleted. The run's
 metadata and the reduced tables record it (`mu_margin_mag`). In the pilot the noise needed about
 0.2 mag of it (no identified SN Ia had a total magnification below 0.83 of its needed one); the rest
 buys room for a brightening `--class-mag-shift` in the report, which checks a shift against the
-smallest margin a class's tables record: a margin m allows shifts down to -(m - 0.5) mag. A class's
+smallest margin a class's tables record: a margin m allows shifts down to -(m - 0.5) mag. With the
+default margin the report therefore accepts no brightening shift on a bounded sample; a run that needs
+room for one must choose a larger margin. A class's
 tables may mix margins (each is an unbiased sample of the identifiable systems). A smaller margin draws
 more systems in a region and spends more of each region's draws where the system is bright. The gain
 in effective sample of bright systems per simulated system, against the unbounded sampling, estimated
@@ -282,8 +285,8 @@ all classes; floor 3, cap 30; `docs/pilot/analysis/mu_bounded_margin_gain.py`):
 | Ic | 16.9 | 54.8 | 73.2 | 93.3 |
 | Ic-BL | 4.4 | 10.7 | 15.6 | 25.1 |
 
-The choice of the margin, between sample size and room for brightening shifts, is the author's. On
-the pilot's own SN Ia seeds (16,000 systems) the bounded sampling at the default margin reproduced the
+The default of 0.5 mag is the author's choice, between sample size and room for brightening shifts.
+On the pilot's own SN Ia seeds (16,000 systems) the bounded sampling at a margin of 1.5 mag reproduced the
 pilot's rates within their errors and grew the effective sample 3.0 times for the bright rate and 1.5
 times for the identified rate (design, "Amendments of 2026-12-10", "The paired validation").
 

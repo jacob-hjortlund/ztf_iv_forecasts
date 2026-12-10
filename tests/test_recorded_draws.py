@@ -78,7 +78,9 @@ def test_the_solver_outputs_are_the_lens_nodes_and_their_copies():
 @pytest.mark.parametrize("sn_class", SN_CLASSES)
 def test_a_source_draws_what_it_drew_at_5359725(sn_class):
     params = RECORD["source_params"]
-    source = build_snia_source(**params) if sn_class == "Ia" else build_cc_source(sn_class, **params)
+    # The record was made with the only model there was then, vincenzi21.
+    source = build_snia_source(**params) if sn_class == "Ia" else build_cc_source(sn_class, lf_model="vincenzi21",
+                                                                                  **params)
     index = SN_CLASSES.index(sn_class)
     state = source.sample_parameters(num_samples=5, rng_info=np.random.default_rng([100, index]))
     _assert_same_draws(_flattened(state), RECORD["classes"][sn_class]["source"])
@@ -88,7 +90,7 @@ def test_a_source_draws_what_it_drew_at_5359725(sn_class):
 @pytest.mark.parametrize("sn_class", SN_CLASSES)
 def test_the_lensed_model_draws_what_it_drew_at_5359725_but_for_the_reddening(sn_class):
     index = SN_CLASSES.index(sn_class)
-    model = build_setup(sn_class).model
+    model = build_setup(sn_class, lf_model="vincenzi21").model      # the only model when the record was made
     state = model.sample_parameters(num_samples=2, rng_info=np.random.default_rng([200, index]))
     _assert_same_draws(_flattened(state), RECORD["classes"][sn_class]["model"], RECALIBRATED, solver_keys(model))
 
@@ -131,11 +133,11 @@ BOUND_RECORD = json.loads((Path(__file__).parent / "data" / "bound_draws_7bc4716
 
 
 @pytest.mark.parametrize("sn_class", sorted(BOUND_RECORD["classes"]))
-def test_a_bounded_setup_with_the_default_margin_draws_what_it_drew_at_7bc4716(sn_class):
+def test_a_bounded_setup_with_a_margin_of_1_5_mag_draws_what_it_drew_at_7bc4716(sn_class):
     """The graph of a bounded setup up to its bound node, recorded by ``data/record_bound_draws.py`` before
-    the margin became a run option; no lens solve, so every value must be equal."""
+    the margin became a run option, when it was 1.5 mag; no lens solve, so every value must be equal."""
     recorded = BOUND_RECORD["classes"][sn_class]
-    setup = build_setup(sn_class, lf_model=recorded["lf_model"], mu_bounded=True)
+    setup = build_setup(sn_class, lf_model=recorded["lf_model"], mu_bounded=True, mu_margin_mag=1.5)
     bound = setup.model.setters["macro_magnifications"].dependency.setters["mu_min"].dependency
     state = bound.sample_parameters(num_samples=5, rng_info=np.random.default_rng([300, SN_CLASSES.index(sn_class)]))
     _assert_same_draws(_flattened(state), recorded["state"])

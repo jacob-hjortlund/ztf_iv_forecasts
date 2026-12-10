@@ -14,7 +14,7 @@ def test_classes_and_settings():
     assert SN_CLASSES == ("Ia", "II", "IIb", "IIn", "Ib", "Ic", "Ic-BL")
     setup = build_setup("Ia", z_max=1.2, tilt_sigma=False, n_nights=900)
     assert setup.settings == {"sn_class": "Ia", "z_min": 0.01, "z_max": 1.2, "tilt_sigma": False,
-                              "n_nights": 900, "rest_window": (-25.0, 110.0), "lf_model": "vincenzi21",
+                              "n_nights": 900, "rest_window": (-25.0, 110.0), "lf_model": "goldstein19",
                               "sampling": "caustic"}
     with pytest.raises(ValueError):
         build_setup("Ibn")
@@ -33,11 +33,12 @@ def test_the_luminosity_function_model_is_checked_and_recorded():
     goldstein = build_setup("IIn", lf_model="goldstein19")
     assert goldstein.settings["lf_model"] == "goldstein19"
     assert "peak_mag_b.peak_mag_b" in _source_draws(goldstein)
-    assert "peak_mag_b.peak_mag_b" not in _source_draws(build_setup("IIn"))
+    assert "peak_mag_b.peak_mag_b" not in _source_draws(build_setup("IIn", lf_model="vincenzi21"))
+    assert "peak_mag_b.peak_mag_b" in _source_draws(build_setup("IIn"))          # the default is goldstein19
     # For SN Ia the model changes nothing but the record.
     ia = build_setup("Ia", lf_model="goldstein19")
     assert ia.settings["lf_model"] == "goldstein19"
-    assert _source_draws(ia) == _source_draws(build_setup("Ia"))
+    assert _source_draws(ia) == _source_draws(build_setup("Ia", lf_model="vincenzi21"))
 
 
 def test_z_max_is_bounded_by_the_redshift_range_the_survey_is_built_for():
@@ -52,7 +53,7 @@ def test_z_max_is_bounded_by_the_redshift_range_the_survey_is_built_for():
 @pytest.mark.parametrize("sn_class,extra", [("Ia", ["stretch.x1", "colour.c"]),
                                            ("IIn", ["template.template_index", "host_av.av", "mag_shift.mag_shift"])])
 def test_a_class_simulates_end_to_end(sn_class, extra):
-    setup = build_setup(sn_class, z_max=0.8)
+    setup = build_setup(sn_class, z_max=0.8, lf_model="vincenzi21")     # the model these draws were checked with
     res = simulate_lightcurves(setup.model, 3, setup.survey, rest_time_window_offset=setup.rest_window,
                                rng=np.random.default_rng(0), progress_bar=False)
     assert len(res) == 3
@@ -67,7 +68,7 @@ def test_a_class_simulates_end_to_end(sn_class, extra):
 
 @pytest.mark.slow
 def test_milky_way_dust_dims_the_summed_flux():
-    setup = build_setup("IIn", z_max=0.3)
+    setup = build_setup("IIn", z_max=0.3, lf_model="vincenzi21")        # the model this draw was checked with
     state = setup.model.sample_parameters(num_samples=1, rng_info=np.random.default_rng(5))
     assert not state["system"]["failed"]
     times = state["explosion"]["t0"] + np.array([5.0, 20.0, 40.0])
@@ -114,7 +115,9 @@ def test_the_bound_changes_only_the_source_positions_of_the_systems_drawn_in_a_r
     """With one seed, a bounded and an unbounded model draw the same sources and lenses; the systems drawn in
     caustic mode are identical, and only those drawn in a magnification region differ, in the lens node."""
     def draw(mu_bounded):
-        state = build_setup("Ia", mu_bounded=mu_bounded).model.sample_parameters(
+        # A margin of 1.5 mag, with which this case was built: some systems in a region, some not.
+        options = {"mu_bounded": True, "mu_margin_mag": 1.5} if mu_bounded else {"mu_bounded": False}
+        state = build_setup("Ia", **options).model.sample_parameters(
             num_samples=6, rng_info=np.random.default_rng(3))
         return {key: np.asarray(value) for key, value in state.to_dict().items()}
 
@@ -164,9 +167,9 @@ def test_a_bounded_setup_takes_and_records_its_margin():
     from ztf_iv_forecasts.magnification_bound import bounded_mu_min
 
     np.testing.assert_array_equal(draws["mu_bound.mu_min"], bounded_mu_min(draws["mu_bound.mu_need"], mu_margin_mag=0.75))
-    np.testing.assert_equal(_bound_draws(build_setup("Ia", mu_bounded=True, mu_margin_mag=1.5)),
+    np.testing.assert_equal(_bound_draws(build_setup("Ia", mu_bounded=True, mu_margin_mag=0.5)),
                             _bound_draws(build_setup("Ia", mu_bounded=True)))
-    assert build_setup("Ia", mu_bounded=True).settings["mu_margin_mag"] == 1.5
+    assert build_setup("Ia", mu_bounded=True).settings["mu_margin_mag"] == 0.5    # the default
 
 
 def test_a_margin_is_refused_without_the_bound_or_below_its_minimum():
@@ -174,4 +177,6 @@ def test_a_margin_is_refused_without_the_bound_or_below_its_minimum():
         build_setup("Ia", mu_margin_mag=0.75)                   # it would be silently unused
     with pytest.raises(ValueError, match="mu_margin_mag"):
         build_setup("Ia", mu_bounded=True, mu_margin_mag=0.4)
-    assert "mu_margin_mag" not in build_setup("Ia", mu_margin_mag=1.5).settings     # the default is no change
+    assert "mu_margin_mag" not in build_setup("Ia", mu_margin_mag=0.5).settings     # the default is no change
+    with pytest.raises(ValueError, match="mu_margin_mag.*mu_bounded"):
+        build_setup("Ia", mu_margin_mag=1.5)                    # the old default is no longer the default

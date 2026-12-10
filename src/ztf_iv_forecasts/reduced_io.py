@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
-from ztf_iv_forecasts.conditions import DEFAULT_LF_MODEL, DEFAULT_SAMPLING
+from ztf_iv_forecasts.conditions import DEFAULT_SAMPLING, LEGACY_LF_MODEL
 
 # The largest share of the summed weight_sis that failed systems may carry in a run.
 FAILURE_GATE = 0.01
@@ -15,12 +15,13 @@ FAILURE_GATE = 0.01
 # The run settings that a reduced table records in its schema metadata, each with the value that a
 # table without the key is taken to have: such a table was written before the setting existed, when
 # that value was the only one a run could have. ``lf_model`` is the luminosity-function model of the
-# core-collapse classes (conditions.LF_MODELS), ``sampling`` how the source positions were drawn
+# core-collapse classes (conditions.LF_MODELS), which for such a table is conditions.LEGACY_LF_MODEL
+# ("vincenzi21"), not the default of a new run, ``sampling`` how the source positions were drawn
 # (conditions.SAMPLING_MODES), and ``sfd_recalibration`` the factor by which the simulation multiplied
 # the SFD map's E(B-V) (sky.SFD_RECALIBRATION, 0.86 since the Schlafly & Finkbeiner 2011 recalibration;
 # 1.0, the raw map value, before it). The report and the pilot summary refuse a class whose tables mix
 # two values of any of them.
-RUN_SETTING_DEFAULTS = {"lf_model": DEFAULT_LF_MODEL, "sampling": DEFAULT_SAMPLING, "sfd_recalibration": 1.0}
+RUN_SETTING_DEFAULTS = {"lf_model": LEGACY_LF_MODEL, "sampling": DEFAULT_SAMPLING, "sfd_recalibration": 1.0}
 
 
 def load_reduced(paths, columns=None) -> pd.DataFrame:

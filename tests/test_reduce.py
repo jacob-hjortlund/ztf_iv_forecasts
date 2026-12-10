@@ -310,7 +310,7 @@ def test_the_command_exits_with_status_3_above_the_failure_gate(tmp_path, caplog
 
 @pytest.mark.slow
 def test_a_bounded_run_draws_each_system_in_its_region_and_weights_it_by_the_area_it_was_drawn_from(tmp_path):
-    run("Ia", 10, 3, tmp_path, num_jobs=1, mu_bounded=True)
+    run("Ia", 10, 3, tmp_path, num_jobs=1, mu_bounded=True, mu_margin_mag=1.5)   # the margin the case was built with
     params = {int(i): row["params"] for i, (_, row) in enumerate(npd.read_parquet(tmp_path / "Ia_seed3.parquet").iterrows())}
     df = rd.load_reduced([rd.reduce_run(tmp_path, "Ia", 3)])
     settings = {"z_min": 0.01, "z_max": 2.0, "tilted": True}

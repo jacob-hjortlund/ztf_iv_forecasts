@@ -59,7 +59,7 @@ def test_calibration_reproduces_the_luminosity_function(sn_class):
 
 
 def test_light_curve_matches_sncosmo_before_host_dust():
-    src = cc.build_cc_source("IIn", redshift=0.2, t0=60100.0, ra=150.0, dec=20.0)
+    src = cc.build_cc_source("IIn", redshift=0.2, t0=60100.0, ra=150.0, dec=20.0, lf_model="vincenzi21")
     state = src.sample_parameters(num_samples=1, rng_info=np.random.default_rng(1))
     p = state["source"]
     name = cc.templates_for_class("IIn")[int(p["template_index"])]
@@ -78,7 +78,7 @@ def test_light_curve_matches_sncosmo_before_host_dust():
 def test_the_source_emits_the_peak_absolute_magnitude_its_parameters_give(sn_class):
     """The peak rest-frame Bessell R (Vega) absolute magnitude of the light the assembled source emits,
     host dust included, against the template's calibrated peak plus its sampled offset plus A_R."""
-    src = cc.build_cc_source(sn_class, redshift=0.1, t0=60100.0, ra=150.0, dec=20.0)
+    src = cc.build_cc_source(sn_class, redshift=0.1, t0=60100.0, ra=150.0, dec=20.0, lf_model="vincenzi21")
     src.set_apply_redshift(False)         # rest-frame light, so its magnitude minus distmod is absolute
     calibration = cc.calibrate_class(sn_class)
     band = sncosmo.get_bandpass("bessellr")
@@ -99,9 +99,9 @@ def test_the_source_emits_the_peak_absolute_magnitude_its_parameters_give(sn_cla
 
 @functools.cache
 def _bare_source(sn_class):
-    """The class's source without host dust, emitting rest-frame light (so its magnitudes minus distmod
-    are absolute)."""
-    src = cc.build_cc_source(sn_class, redshift=0.1, t0=60100.0, ra=150.0, dec=20.0)
+    """The class's source with the vincenzi21 calibration, without host dust, emitting rest-frame light (so
+    its magnitudes minus distmod are absolute)."""
+    src = cc.build_cc_source(sn_class, redshift=0.1, t0=60100.0, ra=150.0, dec=20.0, lf_model="vincenzi21")
     src.rest_frame_effects.clear()
     src.set_apply_redshift(False)
     return src

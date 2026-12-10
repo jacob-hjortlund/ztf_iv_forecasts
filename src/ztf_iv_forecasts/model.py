@@ -56,7 +56,7 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
     lf_model : str, optional
         The luminosity-function model of the core-collapse classes, one of ``conditions.LF_MODELS``
         (see ``sources_cc``). It is checked, and recorded in the settings, for SN Ia too, whose source
-        it leaves unchanged. Default: ``"vincenzi21"``.
+        it leaves unchanged. Default: ``conditions.DEFAULT_LF_MODEL`` (``"goldstein19"``).
     mu_bounded : bool, optional
         Draw each system's source position where the total magnification is at least a minimum set
         from the supernova's unlensed peak magnitudes (node ``unlensed``) and the lens redshift (node
@@ -64,7 +64,8 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
         is unset. Default: False, every source position inside the caustics.
     mu_margin_mag : float, optional
         The margin of the bound in magnitudes (``magnification_bound``), recorded in the settings of a
-        bounded run; at least ``conditions.MIN_MARGIN_MAG``. Default: ``MU_MARGIN_MAG`` (1.5).
+        bounded run; at least ``conditions.MIN_MARGIN_MAG``. Default: ``MU_MARGIN_MAG`` (0.5, the smallest
+        allowed).
 
     Returns
     -------

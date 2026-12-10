@@ -1,13 +1,14 @@
 """The core-collapse source populations: Vincenzi et al. 2019 template sets, rates, host dust, and the
 brightness of each class under one of two luminosity-function models (``conditions.LF_MODELS``).
 
-- ``"vincenzi21"`` (the default): each class gets one magnitude offset and one Gaussian smear, applied
-  to all its templates, so that its peak Bessell R (Vega) absolute magnitudes after host dust have the
-  mean and r.m.s. of ``LF_TARGETS``; the templates keep their relative brightness.
-- ``"goldstein19"``: each draw's peak Bessell B (Vega) absolute magnitude before host dust comes from
-  the Gaussian functions of Goldstein et al. 2019 (``GOLDSTEIN19_LF``, mapped onto our classes by
-  ``GOLDSTEIN19_MIXTURE``), and the drawn template is scaled so that its own B-band peak equals it; the
-  templates do not keep their relative brightness and ``TEMPLATE_MAG_CORRECTION`` plays no part.
+- ``"vincenzi21"``: each class gets one magnitude offset and one Gaussian smear, applied to all its
+  templates, so that its peak Bessell R (Vega) absolute magnitudes after host dust have the mean and
+  r.m.s. of ``LF_TARGETS``; the templates keep their relative brightness.
+- ``"goldstein19"`` (the default, ``conditions.DEFAULT_LF_MODEL``): each draw's peak Bessell B (Vega)
+  absolute magnitude before host dust comes from the Gaussian functions of Goldstein et al. 2019
+  (``GOLDSTEIN19_LF``, mapped onto our classes by ``GOLDSTEIN19_MIXTURE``), and the drawn template is
+  scaled so that its own B-band peak equals it; the templates do not keep their relative brightness and
+  ``TEMPLATE_MAG_CORRECTION`` plays no part.
 
 In both, the host dust is applied on top, and the template is chosen with equal weights.
 """
@@ -372,8 +373,9 @@ def build_cc_source(sn_class, *, redshift, t0, ra, dec, lf_model=DEFAULT_LF_MODE
 
     ``lf_model`` names the luminosity-function model (``LF_MODELS``; see the module docstring). Either
     way the node ``mag_shift`` (output ``mag_shift``) gives the magnitude shift applied to the chosen
-    template at its default amplitude. With the default the nodes, their labels and the order of the
-    random draws are those of the model before the option was added.
+    template at its default amplitude. The default is ``conditions.DEFAULT_LF_MODEL`` (``"goldstein19"``).
+    With ``"vincenzi21"`` the nodes, their labels and the order of the random draws are those of the model
+    before the option was added.
 
     Raises
     ------
