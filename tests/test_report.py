@@ -230,10 +230,15 @@ def test_the_report_script_runs_from_any_directory_with_a_number_of_realisations
     assert all("-m ztf_iv_forecasts.figures --table out/strategy_table.parquet --out out/figures" in f
                for f in figures)
     assert [f.split("--sn-class ")[1] for f in figures] == ["all", "Ia"]
+    assert "--min-brighter-than-cut" not in report
     log.unlink()
     del env["N_REALISATIONS"]
     subprocess.run(["bash", str(root / "scripts" / "run_report.sh"), "in", "out"], cwd=tmp_path, env=env, check=True)
     assert "--n-realisations 4" in log.read_text().splitlines()[0]
+    log.unlink()
+    subprocess.run(["bash", str(root / "scripts" / "run_report.sh"), "in", "out"], cwd=tmp_path,
+                   env=env | {"MIN_BRIGHTER_THAN_CUT": "1"}, check=True)
+    assert "--min-brighter-than-cut 1" in log.read_text().splitlines()[0]
 
 
 def test_seeds_are_concatenated_per_class(reduced):
@@ -545,8 +550,8 @@ BOUND = {"sampling": "mu_bounded", "mu_cap": 30.0, "mu_margin_mag": 1.5, "mu_flo
          "deepest_depth": dict(DEEPEST_DEPTH)}
 BASE = ["--seed", "1", "--slices", "cadence_only", "--n-realisations", "1"]
 # What a bounded class's entry of mu_bound_checks holds when its bound is the current one.
-CHECKED = {"m_cut_recorded": -20.5, "cuts_m_cut": -20.5, "deepest_depth_recorded": dict(DEEPEST_DEPTH),
-           "deepest_depth_current": dict(DEEPEST_DEPTH)}
+CHECKED = {"m_cut_recorded": -20.5, "cuts_m_cut": -20.5, "min_brighter_than_cut": 3,
+           "deepest_depth_recorded": dict(DEEPEST_DEPTH), "deepest_depth_current": dict(DEEPEST_DEPTH)}
 
 
 def _bound_ia(reduced, **changes):
@@ -691,3 +696,42 @@ def test_a_run_at_the_smallest_margin_passes_the_report_without_a_shift(reduced,
     main(["--reduced", str(reduced), "--out", str(tmp_path / "a"), *BASE])
     with pytest.raises(SystemExit):
         main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE, "--class-mag-shift", "Ia=-0.01"])
+
+
+
+# The number of detections brighter than the cut, a setting of the report.
+
+
+def test_the_option_sets_the_cuts_that_are_applied_and_recorded(reduced, tmp_path, monkeypatch):
+    applied = []
+
+    def spy(*args, **kwargs):
+        applied.append(kwargs["cuts"])
+        return build_table(*args, **kwargs)
+
+    monkeypatch.setattr("ztf_iv_forecasts.report.build_table", spy)
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "a"), *BASE, "--min-brighter-than-cut", "1"])
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE])
+    assert [cuts.min_brighter_than_cut for cuts in applied] == [1, 3]
+    recorded = [json.loads((tmp_path / d / "report_meta.json").read_text())["cuts"]["min_brighter_than_cut"] for d in "ab"]
+    assert recorded == [1, 3] and applied[0] == Cuts(min_brighter_than_cut=1)
+
+
+@pytest.mark.parametrize("value", ["-1", "1.5", "three"])
+def test_the_option_takes_a_whole_number_of_at_least_zero(reduced, tmp_path, capsys, value):
+    with pytest.raises(SystemExit) as stopped:
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "r"), *BASE, "--min-brighter-than-cut", value])
+    assert stopped.value.code == 2 and "--min-brighter-than-cut" in capsys.readouterr().err
+    assert not (tmp_path / "r").exists()
+
+
+def test_a_bounded_class_is_refused_when_the_magnitude_requirement_is_switched_off(reduced, tmp_path, capsys):
+    _bound_ia(reduced)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "zero"), *BASE, "--min-brighter-than-cut", "0"])
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "Ia" in err and "min_brighter_than_cut" in err
+    for value in ("1", "3"):
+        main(["--reduced", str(reduced), "--out", str(tmp_path / value), *BASE, "--min-brighter-than-cut", value])
+        checks = json.loads((tmp_path / value / "report_meta.json").read_text())["mu_bound_checks"]["Ia"]
+        assert checks["min_brighter_than_cut"] == int(value)

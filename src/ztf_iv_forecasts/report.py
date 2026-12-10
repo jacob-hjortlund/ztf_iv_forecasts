@@ -24,11 +24,13 @@ none counts as ``"vincenzi21"``, ``"caustic"`` and 1.0; a class whose files mix 
 before anything is evaluated), for each
 magnification-bounded class the distinct settings of its bound (``mu_bounds``) and the checks of the
 cuts, the depths and the brightening shifts against it (``mu_bound_checks``, see ``_bound_errors``: a
-cut fainter than the bound's, a current deepest depth deeper than the bound's, or a shift that leaves
-less than ``MIN_FAINT_MARGIN_MAG`` of its smallest margin, is refused; files of different margins may
-be pooled),
+cut fainter than the bound's, cuts that ask for no detection brighter than the cut, a current deepest
+depth deeper than the bound's, or a shift that leaves less than ``MIN_FAINT_MARGIN_MAG`` of its
+smallest margin, is refused; files of different margins may be pooled),
 this repository's commit and
-whether its tracked files are modified, the cuts, the chunk size and numpy's version. Besides numpy,
+whether its tracked files are modified, the cuts (``--min-brighter-than-cut`` sets their
+``min_brighter_than_cut``; a record without that key was written when one bright detection was the
+rule), the chunk size and numpy's version. Besides numpy,
 pandas and pyarrow, only the light modules are imported; they need astropy (``cosmology.py``, for the
 distance modulus) but not torch, caustics, lightcurvelynx or sncosmo, so the report runs without the
 simulation stack.
@@ -345,6 +347,17 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     return pd.DataFrame(records, columns=COLUMNS)
 
 
+def _count(text) -> int:
+    """A whole number of at least 0, for --min-brighter-than-cut."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a whole number of at least 0, got {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"expected a whole number of at least 0, got {text!r}")
+    return value
+
+
 def _class_mag_shift(text) -> tuple[str, float]:
     sn_class, _, mag = text.partition("=")
     try:
@@ -422,6 +435,8 @@ def _bound_errors(cuts, mag_shifts, bounds) -> tuple[list[str], dict[str, dict]]
     bound's absolute-magnitude cut and deepest depths with its margin, so it is valid only for what it
     was bounded for. A class is refused when ``cuts.m_cut`` is above (fainter than) the cut the bound
     used (the brightest its files record): a fainter cut could identify systems the sampling left out.
+    It is refused too when ``cuts.min_brighter_than_cut`` is below 1, which switches the magnitude
+    requirement off; any value of 1 or more only narrows what is identified, so the bound stays valid.
     A brightening shift is treated as the reduction's faint margin is (``_brightening_errors``): the
     margin that remains, the smallest ``mu_margin_mag`` the files record plus the shift, is logged, and
     below ``MIN_FAINT_MARGIN_MAG`` the class is refused. Files of one class with different margins are
@@ -433,8 +448,8 @@ def _bound_errors(cuts, mag_shifts, bounds) -> tuple[list[str], dict[str, dict]]
     the record of its bound (``m_cut``, ``mu_margin_mag`` or ``deepest_depth`` in every filter) cannot be
     checked and is refused.
 
-    Returns the list of errors and, for the record, each bounded class's check: ``m_cut_recorded`` and
-    ``cuts_m_cut``, ``deepest_depth_recorded`` (the shallowest recorded per filter) and
+    Returns the list of errors and, for the record, each bounded class's check: ``m_cut_recorded``,
+    ``cuts_m_cut`` and ``min_brighter_than_cut``, ``deepest_depth_recorded`` (the shallowest recorded per filter) and
     ``deepest_depth_current``, and for a brightening shift ``mag_shift``, ``mu_margin_mag`` and
     ``margin_remaining``.
     """
@@ -450,8 +465,14 @@ def _bound_errors(cuts, mag_shifts, bounds) -> tuple[list[str], dict[str, dict]]
                           "against it")
             continue
         recorded_depth = {f: min(float(d[f]) for d in depths) for f in FILTERS}
-        check = {"m_cut_recorded": min(m_cuts), "cuts_m_cut": cuts.m_cut, "deepest_depth_recorded": recorded_depth,
+        check = {"m_cut_recorded": min(m_cuts), "cuts_m_cut": cuts.m_cut,
+                 "min_brighter_than_cut": cuts.min_brighter_than_cut, "deepest_depth_recorded": recorded_depth,
                  "deepest_depth_current": dict(DEEPEST_DEPTH)}
+        if cuts.min_brighter_than_cut < 1:
+            errors.append(f"the cuts ask for {cuts.min_brighter_than_cut} detections brighter than the magnitude cut, "
+                          f"which switches it off, but the magnification-bounded sample of {sn_class} was drawn for "
+                          "systems that pass it: systems the bound left out could then be identified "
+                          "(min_brighter_than_cut must be at least 1)")
         if cuts.m_cut > min(m_cuts):
             errors.append(f"the cuts' m_cut of {cuts.m_cut:g} is fainter than the m_cut of {min(m_cuts):g} that the "
                           f"magnification-bounded sample of {sn_class} was drawn for: systems the bound left out "
@@ -521,6 +542,10 @@ def main(argv=None):
     parser.add_argument("--num-jobs", type=int, default=1, help="threads evaluating strategies")
     parser.add_argument("--chunk-size", type=int, default=CHUNK_SIZE,
                         help="systems evaluated at once by a thread; it fixes the random draws (default: %(default)s)")
+    parser.add_argument("--min-brighter-than-cut", type=_count, default=None, metavar="N",
+                        help="detections brighter than the absolute-magnitude cut needed for an identification "
+                             f"(default: {Cuts().min_brighter_than_cut}, the default of identify.Cuts; 0 switches "
+                             "the magnitude requirement off)")
     parser.add_argument("--class-mag-shift", type=_class_mag_shift, action="append", default=[], metavar="CLASS=MAG",
                         help="make a class fainter by MAG magnitudes (brighter if negative); repeatable")
     args = parser.parse_args(argv)
@@ -539,7 +564,7 @@ def main(argv=None):
     records = _file_records(files)
     reductions = _reductions(records)
     settings = _run_settings(records)
-    cuts = Cuts()
+    cuts = Cuts() if args.min_brighter_than_cut is None else Cuts(min_brighter_than_cut=args.min_brighter_than_cut)
     bounds = _mu_bounds(records)
     bound_errors, bound_checks = _bound_errors(cuts, mag_shifts, bounds)
     errors = _mixing_errors(settings) + _brightening_errors(mag_shifts, reductions) + bound_errors
