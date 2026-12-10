@@ -33,7 +33,16 @@ the job scripts use `PYTHONPATH=$REPO_DIR/src`.
 The metadata file of each run, `<class>_seed<seed>_meta.json`, is written last, once the
 simulation has succeeded. It records what regenerates the run and the code that ran it:
 
-- the setup: `sn_class`, `z_min`, `z_max`, `tilt_sigma`, `n_nights`, `rest_window`;
+- the setup: `sn_class`, `z_min`, `z_max`, `tilt_sigma`, `n_nights`, `rest_window`; `lf_model`,
+  the luminosity-function model of the core-collapse classes (`vincenzi21` or `goldstein19`,
+  section 5); `sampling`, how the source positions were drawn (`caustic` or `mu_bounded`, section 5),
+  and for a magnification-bounded run the bound it used: `mu_cap`, `mu_margin_mag`, `mu_floor`, the
+  absolute-magnitude cut `m_cut` and the deepest stacked depth per filter `deepest_depth`;
+- the Milky Way reddening: `sfd_recalibration`, the factor (0.86, Schlafly & Finkbeiner 2011) by
+  which the simulation multiplies the SFD map's E(B-V) before applying it with the Fitzpatrick (1999)
+  law at R_V = 3.1. The reduced column `ebv_mw` holds the recalibrated value. Runs made before the
+  recalibration (their metadata has no `sfd_recalibration`) applied the raw map value; do not pool
+  them with later runs, since nothing checks it;
 - the draws: `num_samples`, `seed`, `batch_size`, `num_jobs` and `effective_batch_size`
   (lightcurvelynx simulates `min(batch_size, ceil(num_samples / num_jobs))` systems per batch,
   with one seed per batch, so the draws of a seed depend on the number of workers), and
@@ -186,6 +195,54 @@ sbatch --array=2-50 \
 Repeat with `--array=1-50` and `SN_CLASS=II` and so on. A missing variable or dust map stops
 the task at the start with a message naming it.
 
+Two optional variables choose what is simulated; both are off by default, and with the defaults a
+seed draws what it drew before they existed:
+
+- `LF_MODEL=<name>` passes `--lf-model`: the luminosity-function model of the core-collapse classes.
+  `vincenzi21` (the default) calibrates each class to the Li et al. 2011 functions in Bessell R after
+  host dust, as Vincenzi et al. 2021 do (design, section 5.5). `goldstein19` draws each class's peak
+  Bessell B (Vega) absolute magnitude before host dust from the Gaussian functions of Goldstein et
+  al. 2019, Table 1 (II from IIP and IIL, mixed with the Li et al. 2011 shares; IIn from IIn; IIb, Ib,
+  Ic and Ic-BL from Ib/c), scales the drawn template so that its own B-band peak equals it, and
+  applies the host dust on top. SN Ia ignores it (but records it). An unknown name stops the task
+  before anything is deleted.
+- `MU_BOUNDED=1` passes `--mu-bounded`: the magnification-bounded sampling of source positions
+  (design, "Amendments of 2026-12-10"). Each system's lens node draws the source where the total
+  magnification is at least `mu_min`, set from the supernova's unlensed peak magnitudes and the lens
+  redshift so that no system the deepest strategy could identify is left out (with a margin of
+  1.5 mag, capped at 30), and weights it by the Monte Carlo area of that region; a system whose
+  `mu_min` would be below 3 is drawn inside the caustics as usual.
+
+For example, a magnification-bounded core-collapse array with the Goldstein et al. functions:
+
+```bash
+sbatch --array=1-50 \
+    --export=ALL,SN_CLASS=IIn,NUM_SAMPLES=<n>,OUT_DIR=<scratch>/ztf_iv/runs,REPO_DIR=$PWD,ENV_NAME=<env>,LF_MODEL=goldstein19,MU_BOUNDED=1 \
+    scripts/sunrise_simulate.sbatch
+```
+
+Keep each class's settings the same over all its seeds: the report and the pilot summary refuse a
+class whose reduced tables mix two luminosity-function models or two sampling modes (section 7).
+Different classes may use different settings.
+
+**When to use the magnification-bounded sampling.** The systems a survey can identify are rare,
+highly magnified ones: in the default mode only 4.7% of the pilot's draws had a total magnification
+above 10, so a few drawn systems carry most of each rate (`docs/pilot/pilot-summary.md`, "Reading").
+The bounded sampling spends the draws on those positions instead, and is meant for production runs
+whose purpose is the identified rates of the report. What it gives up: the sample holds no source
+positions of low magnification, so the rates of all lensed and of all kept systems, their effective
+sample sizes, the tilted-versus-plain comparison and the magnification-marginalised cross-check of
+the pilot summary are not defined for it (the summary writes them as `n/a`). The bright rate, its
+effective sample size, the largest share and the convergence tables stay. A bounded sample is valid
+only for what it was bounded for: the report refuses a cut on the absolute magnitude fainter than the
+bound's `m_cut`, and a brightening `--class-mag-shift` that leaves less than 0.5 mag of the bound's
+margin. Each system's `mu_min`, the area its weight used and the area of the traced region are in the
+reduced table (`mu_min`, `area_arcsec2`, `area_contour_arcsec2`, `n_draws`). In a magnification
+region the lens node can also draw a singly imaged position: that row stays in the table with its
+weight and `num_images = 1`, but it is never kept, so it enters no rate. A system for which the node
+finds no source, or whose region cannot be built, is a failed system as before and counts against the
+failure gate.
+
 Monitor:
 
 ```bash
@@ -248,9 +305,10 @@ A production table is trustworthy when all of these hold:
    `.partial` sibling (a reduction that did not finish). The reduction writes the table only
    when it holds the run's `num_samples` rows.
 3. Every `_meta.json` records the same values, apart from `seed`, and `sn_class`,
-   `class_index` and `rest_window` between classes: in particular `num_samples`, `num_jobs`,
-   `effective_batch_size`, `z_max`, `tilt_sigma`, the three commits, `dirty` (false) and
-   `versions`. To list the keys whose values differ:
+   `class_index` and `rest_window` between classes (and `lf_model`, `sampling` and the bound's keys
+   between classes simulated with different settings): in particular `num_samples`, `num_jobs`,
+   `effective_batch_size`, `z_max`, `tilt_sigma`, `sfd_recalibration`, the three commits, `dirty`
+   (false) and `versions`. To list the keys whose values differ:
 
    ```bash
    python - <<'PY'
@@ -271,6 +329,10 @@ A production table is trustworthy when all of these hold:
    python -m ztf_iv_forecasts.pilot_report --run-dir <runs> --out <file>
    ```
 
+   It states the luminosity-function model and the sampling mode of each class, as the reduced
+   tables record them (a table that records neither counts as `vincenzi21` and `caustic`), and stops
+   with an error if a class's tables mix two models or two modes.
+
 ## 7. Post-process the results
 
 Check the production directory first with the pilot summary of section 6, item 4 (with
@@ -279,7 +341,9 @@ Check the production directory first with the pilot summary of section 6, item 4
 pass; in each class's convergence table the bright rate should no longer move by several times
 its error from one row to the next; `top_share_bright` (the share of the bright rate carried by
 one system) should be well below 0.2; and the direct and marginalised bright rates should agree,
-with a small `marg_tail_share`. A class that fails these has rates that rest on a few systems.
+with a small `marg_tail_share`. A class that fails these has rates that rest on a few systems. For a
+magnification-bounded class the marginalised rate is not available, so only the first three checks
+apply.
 
 Then run the report and its figures, from any directory:
 
@@ -288,9 +352,16 @@ bash scripts/run_report.sh <reduced dir> <output dir> [jobs, default 16]
 ```
 
 `N_REALISATIONS=<n>` in the environment sets the realisations of each system's phase and noise
-(default 4). The script writes `strategy_table.parquet` and `strategy_table.csv` (one row per
+(default 4). Before it loads anything the report checks the run settings that the reduced tables
+record: it stops with an error for a class whose tables mix two luminosity-function models or two
+sampling modes (a table that records neither counts as `vincenzi21` and `caustic`), and for a
+magnification-bounded class whose bound does not cover the evaluation (an absolute-magnitude cut
+fainter than the bound's `m_cut`, or a brightening `--class-mag-shift` that leaves less than 0.5 mag
+of the bound's margin, which it logs as it logs the reduction's faint margin). The script writes
+`strategy_table.parquet` and `strategy_table.csv` (one row per
 slice, strategy and class, and for the classes summed), `report_meta.json` (the arguments, the
-files and seeds read per class, the reductions' commits and this repository's commit) and
+files and seeds read per class, the reductions' commits, each class's `run_settings`, the bounds of
+the bounded classes and their checks, and this repository's commit) and
 `figures/`, the three figures for the classes summed and for SN Ia. The post-processing needs
 numpy, pandas, pyarrow, matplotlib and astropy, but neither torch nor caustics. The report holds
 every class's light curves for the whole run, about 10 GB for a million systems per class at the

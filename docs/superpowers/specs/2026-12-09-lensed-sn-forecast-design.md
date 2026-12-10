@@ -572,3 +572,172 @@ Read in full for this design unless noted.
 - Local code: `lightcurvelynx/resolved_example.py` (population),
   `glslsn_rates/Code/code/LENSIT` (SN Ia rate form),
   `glslsn_rates/Code/paper_code` (inspiration).
+
+## Amendments of 2026-12-10
+
+Three changes asked for by the author on 10 December 2026, after the overnight pilot. They are
+additions: the sections above are left as they were, and where an amendment supersedes one of them
+it says so. Each decision is marked **(author)** when the author made it and **(implementation)**
+when it was made in building the change (by the controller who wrote the brief, or by the builder).
+With every option at its default, the simulation draws exactly what it drew before (the same node
+labels and order of random draws), apart from the recalibrated reddening of A; a test pins this
+against draws recorded at commit 5359725.
+
+### A. The Milky Way reddening, recalibrated
+
+Schlafly & Finkbeiner (2011) found that the SFD map overestimates reddening by 14%: with the
+Fitzpatrick (1999) law at R_V = 3.1, which section 5.6 already applies, E(B-V) = 0.86 x E(B-V)_SFD.
+
+- The Milky Way E(B-V) node returns the map value times `SFD_RECALIBRATION = 0.86` (`sky.py`).
+  This supersedes the raw map value of section 5.6. It is always on, not an option **(author)**.
+- The run metadata records `sfd_recalibration`, and the reduced column `ebv_mw` holds the
+  recalibrated value **(implementation)**. Nothing checks that runs made before and after the change
+  are not pooled; the runbook warns against it.
+
+### B. The Goldstein et al. 2019 luminosity functions, as an option
+
+A second luminosity-function model for the core-collapse classes, chosen by name: `lf_model =
+"vincenzi21"`, the default and the recipe of section 5.5, unchanged **(author)**, or `"goldstein19"`.
+The values are those of Goldstein, Nugent & Goobar 2019 (arXiv:1809.10147), Table 1: Gaussian in
+the peak absolute magnitude, rest-frame Bessell B, Vega system.
+
+| their class | mean | sigma |
+|---|---|---|
+| IIP | -16.9 | 1.12 |
+| IIL | -17.46 | 0.38 |
+| IIn | -19.05 | 0.5 |
+| Ib/c | -17.51 | 0.74 |
+
+- **Mapping onto our classes (author).** IIn uses IIn; IIb, Ib, Ic and Ic-BL use Ib/c. II is a
+  mixture: each type II draw uses the IIL function with probability 9.7 / (69.9 + 9.7), about 0.122,
+  and the IIP function otherwise; the two numbers are the volume-limited percentages of II-P and II-L
+  among SNe II in Li et al. 2011 (MNRAS 412, 1441), Table 7. Any type II template can receive either
+  function; the templates are not split into IIP and IIL sets.
+- **Normalisation (implementation).** Every template is scaled so that its own peak absolute
+  magnitude in Bessell B, Vega (`peakmag("bessellb", "vega")` of the sncosmo template at its default
+  amplitude, sncosmo's own definition of the peak) equals the drawn magnitude. The templates of a
+  class therefore do not keep their relative brightness, the native corrections of section 5.5 play
+  no part, and the class's peak M_B before host dust is exactly the Gaussian, or the mixture. This is
+  what Goldstein et al. do with their single template per class, and the only way to reproduce the
+  narrow functions: the templates' own spread in B exceeds 0.5 mag for IIn.
+- **Host dust on top (author).** The values set the brightness before host dust, and the host dust
+  of section 5.5 is applied unchanged, as Goldstein et al. apply their own dust after normalising.
+- **Everything else unchanged (implementation).** The templates and their equal weights within a
+  class, the class fractions and rates, and SN Ia. Choosing `goldstein19` for SN Ia changes nothing
+  but is recorded.
+- **The draw (implementation).** Every class draws a uniform number that picks the component of its
+  mixture (drawn, and unused, for a class with one function) and a standard-normal number; the
+  magnitude shift stored as `mag_shift` keeps its meaning, the shift applied to the template at
+  its default amplitude.
+- **Guard against mixing (implementation).** The run metadata and the reduced table's schema metadata
+  record `lf_model`. The report records the models of each class's files and refuses a class that
+  mixes two; the pilot summary states the model of each class and refuses a mix the same way. A table
+  without the key counts as `vincenzi21`, the only model when it was written.
+
+Sncosmo's peak (sampled every day, with a parabola through the brightest point) differs from the
+finely sampled peak of the emitted light by at most 0.009 mag for every template; the tests pin the
+emitted B-band peak to the drawn magnitude to 0.01 mag for every template.
+
+### C. Magnification-bounded sampling of the source position, as an option
+
+**Why.** The pilot showed that the systems a survey can identify are rare, highly magnified ones: in
+the default mode (source position uniform inside the caustics) only 4.7% of the draws have a total
+magnification above 10 and 0.6% above 30, so a few drawn systems carry most of each rate.
+lightcurvelynx's `CausticsStrongLensSystem` can instead draw the source uniformly where the total
+magnification is at least a minimum `mu_min`, set per system. A trial on 30 of this project's lens
+systems (controller's scratch work, outside the repository) measured how good those regions are: up
+to a minimum of 10 the traced contour's area agrees with independent Monte Carlo estimates to about
+1%; at 30 single systems are off by up to 20% while the node's Monte Carlo area stays unbiased (2.4%
+noise per system); at 100 and above the regions degrade. Hence the cap of 30 and the Monte Carlo area
+for the weight **(author)**.
+
+**What it does.** An option, off by default (`mu_bounded` in `build_setup`, `--mu-bounded`,
+`MU_BOUNDED=1` in the job script). Each system goes through these steps, all inside the graph, so that
+the lens node's `mu_min` is known before it draws the source position:
+
+1. **Unlensed peak magnitudes** (`unlensed_peak.py`). The supernova's unlensed, observer-frame peak
+   AB magnitudes in g, r and i, from the parameters already drawn for it. They are found by evaluating
+   the source model itself through lightcurvelynx every 0.05 rest-frame days over the class's
+   simulated window, without lensing and without the Milky Way dust, which only dims and so makes the
+   bound more cautious **(implementation)**. Against the peak of the source's own band fluxes on a
+   0.05-day observer grid they agree to within 0.005 mag for every class (the requirement was 0.1 mag,
+   and never fainter by more than 0.1 mag); a half-day grid missed the sharp peaks of some
+   core-collapse templates by up to 0.13 mag.
+2. **Needed magnification.** `mu_need`, the smallest total magnification at which the system could be
+   bright enough for the deepest strategy and the absolute-magnitude cut: the minimum over the
+   filters of `10 ** (0.4 * (m_unl_f - lim_f))` with `lim_f = min(deepest stacked depth in f, M_CUT +
+   distmod(z_lens))`. It is the quantity the pilot summary already computed from simulated peaks;
+   there is one definition, in `magnification_bound.py`, which imports without the simulation stack,
+   and the deepest depths and `M_CUT` are defined once, in `conditions.py`, for the reduction, the
+   summary, the identification's default cut and the bound **(implementation)**.
+3. **The minimum.** `mu_min = min(MU_CAP, mu_need / 10 ** (0.4 * MU_MARGIN_MAG))` with `MU_CAP = 30`
+   **(author)** and `MU_MARGIN_MAG = 1.5`, the margin the reduction keeps below the deepest depth, so
+   that noise and the approximations of step 1 cannot push an identifiable system under the bound
+   **(implementation)**. Where `mu_min` is below `MU_FLOOR = 3` or not finite, the system is drawn in
+   the default caustic mode: below about 2 the region would not be bounded, and at 3 the trial's
+   regions were exact **(implementation)**.
+4. **The lens node** gets that `mu_min`, and `estimate_mc_area` true for the systems drawn in a
+   magnification region **(implementation)**. These steps draw no random numbers, so the source and
+   lens of every system are those of the unbounded run with the same seed; only the source position
+   of a system drawn in a magnification region differs.
+5. **The weight** of a system drawn in a magnification region uses the node's Monte Carlo area
+   (`mc_area`) in place of the caustic area of section 5.9; a system drawn in caustic mode uses the
+   caustic area as before **(author)**. The weight then estimates the rate of every system that needs
+   a total magnification of at least `mu_min`, which by construction includes every system the
+   deepest strategy could identify. The reduced table's `area_arcsec2` is the area the weight used,
+   and the new columns `mu_min` (NaN in caustic mode), `area_contour_arcsec2` (the node's `area`) and
+   `n_draws` record the rest.
+6. **What is counted (implementation).** Multiply imaged systems only, as before. In a magnification
+   region the node can also draw a singly imaged position; such a row stays in the table with its
+   weight and `num_images = 1`, but it is never kept, so it enters no rate. A system for which the
+   node finds no source, or whose region cannot be built, is a failed row as before and counts against
+   the failure gate.
+
+**A bounded sample is only valid for what it was bounded for (implementation).** The run metadata and
+the reduced table's schema metadata record `sampling` (`"caustic"` or `"mu_bounded"`) and, for a
+bounded run, `mu_cap`, `mu_margin_mag`, `mu_floor`, `m_cut` and the deepest depths the bound used.
+The report refuses a class whose files mix sampling modes (a table without the key counts as
+`"caustic"`); for a bounded class it refuses cuts with a fainter absolute-magnitude threshold than the
+bound used, and treats a brightening `--class-mag-shift` as it treats the reduction's faint margin:
+the margin that remains, `mu_margin_mag` plus the shift, is logged, and below 0.5 mag it is an error.
+It records all of this in `report_meta.json`. The pilot summary refuses a directory that mixes
+sampling modes within a class; for a bounded class it writes the rates of all lensed and of all kept
+systems, their effective sample sizes, the kept systems' redshift quantile, the tilted-versus-plain
+comparison and the magnification-marginalised cross-check as not available (the sample holds no
+low-magnification positions, and its pooled magnifications are truncated), and keeps the bright rate,
+its effective sample size, the largest share and the convergence tables.
+
+**The validation run.** With the code of commit 76fb6c6, 16 workers and 125 systems per batch: SN Ia,
+magnification-bounded, 2,000 systems, seed 101 (`runs/mu_bounded_check/`, not in the repository),
+compared with the unbounded overnight pilot (16,000 SN Ia systems, seeds 1 to 8, code that differs only
+by these amendments, so also by the reddening of A). Nothing was tuned.
+
+| quantity | bounded, 2,000 systems | pilot, 16,000 systems | difference |
+|---|---|---|---|
+| identified rate, `g1x/3 r1x/3 i1x/3 shared` | 0.201 ± 0.056 (ess 13.0) | 0.108 ± 0.022 (ess 23.1) | 1.55 combined s.e. |
+| identified before peak, same strategy | 0.170 ± 0.049 (ess 12.0) | 0.094 ± 0.022 (ess 18.3) | 1.42 combined s.e. |
+| bright rate of the pilot summary, direct | 0.435 ± 0.087 (ess 24.9) | 0.353 ± 0.050 (ess 49.5) | 0.82 combined s.e. |
+| bright rate, the pilot's marginalised cross-check | | 0.444 ± 0.009 | 0.10 combined s.e. |
+
+Rates are per 1000 deg² per year. The effective sample per simulated system is 4.5 times the pilot's
+for the identified rate (0.0065 against 0.0014), 5.2 times for the rate before peak and 4.0 times for
+the bright rate (0.0124 against 0.0031). Every one of the 89 strategies of the four slices has a higher
+SN Ia rate in the bounded run, by 0.65 to 1.69 combined standard errors (median 1.39; the strategies
+share their systems, so these are not independent). Split by how the bounded run drew the systems,
+the identified rate of the reference strategy is 0.076 ± 0.041 from the systems drawn in a
+magnification region (10 identified systems; the pilot, from its systems that the bound would have put
+in a region, 0.021 ± 0.011 from 14) and 0.125 ± 0.038 from those drawn in caustic mode, which are drawn
+exactly as in the pilot (pilot 0.087 ± 0.020). None of the pilot's 974 bright and 790 identified SN Ia
+systems lies below the `mu_min` the bound would have set (the smallest ratio of `mu_total` to `mu_min`
+is 3.3), while the bound would have left out 62% of its draws, carrying 95% of its lensed rate. The
+bounded direct bright rate agrees with the pilot's marginalised cross-check, which the pilot summary
+read as a sign that the pilot had not yet drawn all the rare events that carry the rate.
+
+Of the 2,000 bounded systems, 1,215 (60.75%) were drawn in a magnification region and 785 in caustic
+mode; no system failed; 10 were singly imaged, none kept. `mu_min`: from 3.0 to 30, median 17.6
+(quartiles 7.2 and 30), 469 systems at the cap of 30. `mc_area / area_contour`: median 0.984, range
+0.725 to 1.078. `n_draws`: median 2 (4 in a region, 1 in caustic mode), maximum 677. The smallest
+ratio of the summed image magnification to `mu_min` is 0.996. The simulation took 405.6 seconds,
+3.24 core-seconds per system (the pilot's SN Ia runs: a median of 3.02). A core-collapse smoke run
+(IIn, bounded, `goldstein19`, 500 systems, seed 102) simulated, reduced, summarised and reported
+without error: 379 systems in a region, none failed.
