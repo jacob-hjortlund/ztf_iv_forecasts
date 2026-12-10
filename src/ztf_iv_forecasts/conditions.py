@@ -12,6 +12,14 @@ GAIN = 6.2
 MAX_EXPOSURES = 4
 AB_ZP_NJY = 31.4
 
+# The deepest 5-sigma depth any strategy reaches in each filter: MAX_EXPOSURES stacked exposures. The
+# reduction keeps the systems brighter than it plus a faint margin, the pilot summary counts as bright
+# the systems brighter than it, and the magnification-bounded sampling bounds by it.
+DEEPEST_DEPTH = {f: DEPTH_5SIGMA[f] + 1.25 * math.log10(MAX_EXPOSURES) for f in FILTERS}
+# The absolute-magnitude cut of the identification: a detection with m - distmod(z_lens) < M_CUT. The
+# default of identify.Cuts, the pilot summary's bright systems and the magnification bound use it.
+M_CUT = -20.5
+
 # The time of each filter's epoch within a night, in days.
 NIGHT_FRACTION = {"g": 0.30, "r": 0.32, "i": 0.34}
 
@@ -24,5 +32,12 @@ SN_CLASSES = ("Ia",) + CC_CLASSES
 # magnitude before host dust from the Gaussian functions of Goldstein et al. 2019. SN Ia ignores it.
 LF_MODELS = ("vincenzi21", "goldstein19")
 DEFAULT_LF_MODEL = LF_MODELS[0]
+
+# How a run draws the source position of each lens system: "caustic", the default, uniformly inside
+# the caustics; "mu_bounded", uniformly where the total magnification is at least a minimum set per
+# system from the supernova's unlensed brightness (see magnification_bound.py), or inside the caustics
+# for a system whose minimum would be too low.
+SAMPLING_MODES = ("caustic", "mu_bounded")
+DEFAULT_SAMPLING = SAMPLING_MODES[0]
 
 SR_PER_1000_DEG2 = 1000 * (math.pi / 180) ** 2

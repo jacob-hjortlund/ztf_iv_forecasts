@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ztf_iv_forecasts.conditions import FILTERS
+from ztf_iv_forecasts.conditions import FILTERS, M_CUT
 from ztf_iv_forecasts.noise import flux_to_mag
 
 N_FILTERS = len(FILTERS)
@@ -24,7 +24,7 @@ class Cuts:
     min_detections: int = 5
     min_filters: int = 2
     min_span_days: float = 5.0
-    m_cut: float = -20.5
+    m_cut: float = M_CUT
     spec_s: float = 4.5
     spec_m0: float = 19.5
 

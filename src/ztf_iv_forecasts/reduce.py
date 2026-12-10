@@ -48,7 +48,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ztf_iv_forecasts.conditions import AB_ZP_NJY, DEPTH_5SIGMA, FILTERS, MAX_EXPOSURES, NIGHT_FRACTION, SN_CLASSES
+from ztf_iv_forecasts.conditions import AB_ZP_NJY, DEEPEST_DEPTH, FILTERS, NIGHT_FRACTION, SN_CLASSES
 from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share, load_reduced  # noqa: F401 (re-exported)
 from ztf_iv_forecasts.reduced_io import run_settings
 from ztf_iv_forecasts.simulate import git_head, part_files
@@ -59,8 +59,8 @@ logger = logging.getLogger(__name__)
 FAINT_MARGIN_MAG = 1.5
 TRUNCATION_MARGIN_DAYS = 10.0
 
-# The deepest 5-sigma depth any strategy reaches in each filter: MAX_EXPOSURES stacked exposures.
-_DEEPEST_DEPTH = np.array([DEPTH_5SIGMA[f] for f in FILTERS]) + 1.25 * np.log10(MAX_EXPOSURES)
+# The deepest 5-sigma depth any strategy reaches in each filter (conditions.DEEPEST_DEPTH).
+_DEEPEST_DEPTH = np.array([DEEPEST_DEPTH[f] for f in FILTERS])
 _NIGHT_FRACTION = np.array([NIGHT_FRACTION[f] for f in FILTERS])
 
 _SCHEMA = pa.schema(

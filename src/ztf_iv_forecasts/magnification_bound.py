@@ -1,0 +1,80 @@
+"""The rules of the magnification-bounded sampling of source positions.
+
+In a magnification-bounded run (``build_setup(..., mu_bounded=True)``) the lens node draws each
+system's source position uniformly where the total magnification is at least ``mu_min``, a minimum set
+from the supernova's unlensed peak magnitudes before the position is drawn:
+
+1. ``needed_magnification``: ``mu_need``, the smallest total magnification at which the system could be
+   bright enough for the deepest strategy and the absolute-magnitude cut, the minimum over the filters
+   of ``10 ** (0.4 * (m_unl_f - lim_f))`` with the limits of ``magnitude_limits``.
+2. ``bounded_mu_min``: ``mu_min = min(MU_CAP, mu_need / 10 ** (0.4 * MU_MARGIN_MAG))``, or NaN (the
+   source drawn inside the caustics, as in the default mode) where that is below ``MU_FLOOR`` or not
+   finite.
+
+A system needs ``mu_total >= mu_need`` to be bright in some filter, since its lensed peak is at most
+``mu_total`` times its unlensed one, so a draw that leaves out the positions below ``mu_min`` loses no
+identifiable system as long as the margin covers the noise and the approximations of the unlensed
+peaks. The summary (``pilot_report``) computes the same ``mu_need`` from simulated peaks.
+
+Only numpy and the light modules are imported, so that the simulation and the post-processing share
+these definitions without the simulation stack.
+"""
+
+import numpy as np
+
+from ztf_iv_forecasts.conditions import DEEPEST_DEPTH, FILTERS, M_CUT
+from ztf_iv_forecasts.cosmology import distmod
+
+# The largest minimum magnification of a region, the author's instruction: a trial on 30 of this
+# project's lens systems found the traced regions exact to about 1% up to a minimum of 10, single
+# systems' contours off by up to 20% at 30 (with an unbiased Monte Carlo area), and degraded regions
+# at 100 and above.
+MU_CAP = 30.0
+# The margin, in magnitudes, by which mu_min lies below the needed magnification, so that noise and
+# the approximations of the unlensed peaks cannot push an identifiable system under the bound; the
+# same margin the reduction keeps below the deepest depth (reduce.FAINT_MARGIN_MAG).
+MU_MARGIN_MAG = 1.5
+# The smallest mu_min of a magnification region: below about 2 the region would not be bounded, and at
+# 3 the trial's regions were exact. A system whose mu_min would be lower is drawn in caustic mode.
+MU_FLOOR = 3.0
+
+_DEEPEST_DEPTH = np.array([DEEPEST_DEPTH[f] for f in FILTERS])
+
+
+def magnitude_limits(z_lens) -> np.ndarray:
+    """The faintest peak magnitude in each of g, r and i at which a system can still pass both the
+    deepest stacked depth and the absolute-magnitude cut: ``min(DEEPEST_DEPTH_f, M_CUT + distmod(z_lens))``,
+    with shape ``np.shape(z_lens) + (3,)``."""
+    lens_distmod = distmod(np.asarray(z_lens, dtype=float))[..., np.newaxis]
+    return np.minimum(_DEEPEST_DEPTH, M_CUT + lens_distmod)
+
+
+def needed_magnification(unlensed_peak_mags, z_lens) -> np.ndarray:
+    """``mu_need``: the smallest total magnification at which a system would be bright in some filter.
+
+    ``unlensed_peak_mags`` are the unlensed peak AB magnitudes in g, r and i (last axis), and
+    ``z_lens`` the lens redshift (the other axes). The result is the minimum over the filters of
+    ``10 ** (0.4 * (m_unl_f - lim_f))`` with ``lim_f`` from ``magnitude_limits``; a non-finite
+    magnitude (no flux in that filter) needs an infinite magnification, so a system without a finite
+    peak gets ``inf``.
+    """
+    peaks = np.asarray(unlensed_peak_mags, dtype=float)
+    peaks = np.where(np.isfinite(peaks), peaks, np.inf)
+    return (10.0 ** (0.4 * (peaks - magnitude_limits(z_lens)).min(axis=-1)))[()]
+
+
+def bounded_mu_min(mu_need) -> np.ndarray:
+    """``mu_min = min(MU_CAP, mu_need / 10 ** (0.4 * MU_MARGIN_MAG))``, or NaN where that is below
+    ``MU_FLOOR`` or ``mu_need`` is not finite; NaN means that the system is drawn in caustic mode."""
+    mu_need = np.asarray(mu_need, dtype=float)
+    finite = np.isfinite(mu_need)
+    mu_min = np.minimum(MU_CAP, np.where(finite, mu_need, 0.0) / 10.0 ** (0.4 * MU_MARGIN_MAG))
+    return np.where(finite & (mu_min >= MU_FLOOR), mu_min, np.nan)[()]
+
+
+def bound_settings() -> dict:
+    """What a magnification-bounded run's metadata records about its bound: ``mu_cap``,
+    ``mu_margin_mag``, ``mu_floor``, the absolute-magnitude cut ``m_cut`` and the deepest depth per
+    filter ``deepest_depth``."""
+    return {"mu_cap": MU_CAP, "mu_margin_mag": MU_MARGIN_MAG, "mu_floor": MU_FLOOR, "m_cut": M_CUT,
+            "deepest_depth": dict(DEEPEST_DEPTH)}

@@ -27,8 +27,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ztf_iv_forecasts.conditions import DEPTH_5SIGMA, FILTERS, MAX_EXPOSURES, SN_CLASSES, SR_PER_1000_DEG2
+from ztf_iv_forecasts.conditions import DEEPEST_DEPTH, FILTERS, M_CUT, SN_CLASSES, SR_PER_1000_DEG2
 from ztf_iv_forecasts.cosmology import distmod
+from ztf_iv_forecasts.magnification_bound import needed_magnification
 from ztf_iv_forecasts.reduced_io import (
     FAILURE_GATE,
     RUN_SETTING_DEFAULTS,
@@ -39,11 +40,9 @@ from ztf_iv_forecasts.reduced_io import (
 )
 
 COMPARISON_CLASS = "Ia"
-# Peak magnitude minus the lens's distance modulus below which a system counts as bright.
-M_CUT = -20.5
-
-# The deepest 5-sigma depth any strategy reaches in each filter: MAX_EXPOSURES stacked exposures.
-_DEEPEST_DEPTH = np.array([DEPTH_5SIGMA[f] for f in FILTERS]) + 1.25 * np.log10(MAX_EXPOSURES)
+# M_CUT (from conditions) is the peak magnitude minus the lens's distance modulus below which a system
+# counts as bright, and _DEEPEST_DEPTH the deepest 5-sigma depth any strategy reaches in each filter.
+_DEEPEST_DEPTH = np.array([DEEPEST_DEPTH[f] for f in FILTERS])
 
 
 def effective_sample_size(x) -> float:
@@ -111,18 +110,17 @@ def magnification_survival(mu_pool):
 
 def _needed_magnification(df) -> np.ndarray:
     """Per row, the smallest total magnification at which the system would be bright, ``mu0`` (see
-    ``marginalised_bright_probability``); NaN for a row without images, a finite positive ``mu_total``
-    or a finite peak."""
+    ``marginalised_bright_probability``): ``magnification_bound.needed_magnification`` of its unlensed
+    peaks, the same quantity the magnification-bounded sampling bounds by; NaN for a row without
+    images, a finite positive ``mu_total`` or a finite peak."""
     peak = df[[f"peak_mag_{f}" for f in FILTERS]].to_numpy(dtype=float)
     mu = df["mu_total"].to_numpy(dtype=float)
     finite_peak = np.isfinite(peak)
     usable = (df["num_images"].to_numpy() > 0) & np.isfinite(mu) & (mu > 0) & finite_peak.any(axis=1)
     needed = np.full(len(df), np.nan)
     if usable.any():
-        lens_distmod = distmod(df["z_lens"].to_numpy(dtype=float)[usable])[:, np.newaxis]
-        limit = np.minimum(_DEEPEST_DEPTH, M_CUT + lens_distmod)
         unlensed = np.where(finite_peak[usable], peak[usable], np.inf) + 2.5 * np.log10(mu[usable])[:, np.newaxis]
-        needed[usable] = 10.0 ** (0.4 * (unlensed - limit).min(axis=1))
+        needed[usable] = needed_magnification(unlensed, df["z_lens"].to_numpy(dtype=float)[usable])
     return needed
 
 
