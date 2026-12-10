@@ -402,7 +402,15 @@ absolute-magnitude cut fainter than the bound's `m_cut`, a brightening `--class-
 less than 0.5 mag of the smallest margin the class's tables record, which it logs as it logs the
 reduction's faint margin, a
 current deepest depth deeper than the bound's in some filter, or a table that lacks the record of its
-bound). The cuts it checks and records are the cuts it applies. The script writes
+bound, or a `--min-brighter-than-cut` of 0). The cuts it checks and records are the cuts it applies.
+`MIN_BRIGHTER_THAN_CUT=<n>` in the environment passes `--min-brighter-than-cut <n>`: the number of
+detections brighter than the absolute-magnitude cut that an identification needs, 3 by default (the
+default of `identify.Cuts`); 1 is the rule before the setting existed, and 0 switches the magnitude
+requirement off. Every identified rate quoted in the documents of 9 and 10 December 2026, the pilot
+results and both validation paragraphs of the design's amendments included, was computed with one
+detection brighter than the cut, the value 1 (`docs/pilot/pilot-results.md` says how to reproduce
+them). A report records the value under `cuts` in `report_meta.json`; a report without the key used 1.
+The script writes
 `strategy_table.parquet` and `strategy_table.csv` (one row per
 slice, strategy and class, and for the classes summed), `report_meta.json` (the arguments, the
 files and seeds read per class, the reductions' commits, each class's `run_settings`, the bounds of

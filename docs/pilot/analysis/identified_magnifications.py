@@ -10,9 +10,14 @@ import numpy as np
 import pandas as pd
 
 from ztf_iv_forecasts import report
+from ztf_iv_forecasts.identify import Cuts
 from ztf_iv_forecasts.rates import SAMPLE_COLUMNS, ReducedSample, evaluate_strategy, weighted_quantile
 from ztf_iv_forecasts.reduced_io import load_reduced
 from ztf_iv_forecasts.strategies import REFERENCE
+
+# One detection brighter than the cut, the rule when the pilot report and its note were made (the default
+# of identify.Cuts is now 3), so that this script still reproduces the numbers the note quotes.
+CUTS = Cuts(min_brighter_than_cut=1)
 
 table = pd.read_parquet("runs/pilot_report/strategy_table.parquet")
 ref = table[(table["slice"] == "cadence_only") & (table["label"] == REFERENCE.label())]
@@ -23,7 +28,7 @@ for cls, paths in files.items():
     sample = ReducedSample.from_frame(frame)
     mu_kept = frame["mu_total"].to_numpy(dtype=float)[frame["kept"].to_numpy(dtype=bool)]
     # The report's own random stream for this class and seed 1, so the identified systems are the table's.
-    result = evaluate_strategy(sample, REFERENCE, report._class_rng(1, cls), n_realisations=4)
+    result = evaluate_strategy(sample, REFERENCE, report._class_rng(1, cls), n_realisations=4, cuts=CUTS)
     table_rate = float(ref[ref["sn_class"] == cls]["rate"].iloc[0])
     per_system = np.bincount(result.dt_groups, weights=result.dt_weights, minlength=len(mu_kept))
     hit = per_system > 0

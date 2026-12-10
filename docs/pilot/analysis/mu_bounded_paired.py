@@ -34,8 +34,13 @@ from ztf_iv_forecasts.pilot_report import (
     _probability,
     magnification_survival,
 )
+from ztf_iv_forecasts.identify import Cuts
 from ztf_iv_forecasts.rates import SAMPLE_COLUMNS, ReducedSample, evaluate_strategy
 from ztf_iv_forecasts.strategies import REFERENCE
+
+# One detection brighter than the cut, the rule when the pilot report and this comparison were made (the
+# default of identify.Cuts is now 3), so that this script still reproduces the numbers the design quotes.
+CUTS = Cuts(min_brighter_than_cut=1)
 
 parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 parser.add_argument("pilot_dir", type=Path, help="directory of the pilot's reduced tables (runs/pilot)")
@@ -136,7 +141,7 @@ rng_seed = [1, SN_CLASSES.index("Ia")]
 
 def contributions(df):
     sample = ReducedSample.from_frame(df[list(SAMPLE_COLUMNS)])
-    res = evaluate_strategy(sample, REFERENCE, np.random.default_rng(rng_seed))
+    res = evaluate_strategy(sample, REFERENCE, np.random.default_rng(rng_seed), cuts=CUTS)
     kept = np.flatnonzero(df["kept"].to_numpy(bool))
     full = np.zeros(len(df))
     full[kept] = np.bincount(res.dt_groups, weights=res.dt_weights, minlength=len(kept))

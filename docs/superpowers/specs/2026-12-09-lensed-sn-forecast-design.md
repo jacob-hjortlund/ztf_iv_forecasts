@@ -823,3 +823,18 @@ above) and 1.5 times for the identified rate (35.3 against 23.1). Most of the va
 SN Ia identified rate sits in systems drawn in caustic mode (81% of the sum of squared contributions)
 and in systems that need a total magnification between 6 and 12 (77%), just under the 11.9 at which
 the default bound starts to draw in a region.
+
+### D. Several detections brighter than the cut **(author)**
+
+The author asked on 10 December 2026 for a setting `min_brighter_than_cut` of the identification cuts
+(`identify.Cuts`), 3 by default: a system is identified at the first detection at which the detections
+so far number at least `min_detections`, cover at least `min_filters` filters, span at least
+`min_span_days` days and include at least `min_brighter_than_cut` detections brighter than `m_cut` at
+the lens distance modulus (in any filter). The rule of section 6.4, one detection brighter than the
+cut, is the value 1; 0 switches the magnitude requirement off. The report's option
+`--min-brighter-than-cut N` (`MIN_BRIGHTER_THAN_CUT=N` with `scripts/run_report.sh`) changes it, and a
+magnification-bounded class is refused with a value below 1, since its bound was drawn for systems
+that pass the cut **(implementation)**. Every identified rate quoted in the documents of 2026-12-09 and
+2026-12-10, both validation paragraphs above included, used 1. Reports written from now on record the
+value under `cuts` in `report_meta.json`; a report without the key used 1. Nothing was rerun for this
+change (the author's instruction).

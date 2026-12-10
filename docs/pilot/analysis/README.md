@@ -41,3 +41,8 @@ complete data was checked unchanged with `cmp`. Run them from the repository roo
   per simulated system under bounded sampling, for several margins and floors (cap 30), with the
   pooled magnification distribution of all classes. It reads every class's tables in `runs/pilot`:
   `PYTHONPATH=src python docs/pilot/analysis/mu_bounded_margin_gain.py runs/pilot`.
+
+`identified_magnifications.py` and `mu_bounded_paired.py` evaluate identification. They pin one
+detection brighter than the absolute-magnitude cut (`Cuts(min_brighter_than_cut=1)`), the rule when
+the numbers they back were quoted; the default of `identify.Cuts` is now three. Their output was
+checked unchanged with `cmp` after the change.
