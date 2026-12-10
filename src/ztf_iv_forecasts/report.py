@@ -23,8 +23,9 @@ source positions ``sampling`` and the reddening factor ``sfd_recalibration``, wh
 none counts as ``"vincenzi21"``, ``"caustic"`` and 1.0; a class whose files mix two values is refused
 before anything is evaluated), for each
 magnification-bounded class the distinct settings of its bound (``mu_bounds``) and the checks of the
-cuts and the brightening shifts against it (``mu_bound_checks``, see ``_bound_errors``: a cut fainter
-than the bound's, or a shift that leaves less than ``MIN_FAINT_MARGIN_MAG`` of its margin, is refused),
+cuts, the depths and the brightening shifts against it (``mu_bound_checks``, see ``_bound_errors``: a
+cut fainter than the bound's, a current deepest depth deeper than the bound's, or a shift that leaves
+less than ``MIN_FAINT_MARGIN_MAG`` of its margin, is refused),
 this repository's commit and
 whether its tracked files are modified, the cuts, the chunk size and numpy's version. Besides numpy,
 pandas and pyarrow, only the light modules are imported; they need astropy (``cosmology.py``, for the
@@ -46,7 +47,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
-from ztf_iv_forecasts.conditions import SN_CLASSES
+from ztf_iv_forecasts.conditions import DEEPEST_DEPTH, FILTERS, SN_CLASSES
 from ztf_iv_forecasts.identify import Cuts
 from ztf_iv_forecasts.magnification_bound import bound_settings
 from ztf_iv_forecasts.rates import (
@@ -74,6 +75,9 @@ _BOUND_KEYS = tuple(bound_settings())
 # The least faint margin a brightening --class-mag-shift may leave of the reduction's, and of the margin
 # of a magnification bound.
 MIN_FAINT_MARGIN_MAG = 0.5
+# How much deeper (mag) the current deepest depth (conditions.DEEPEST_DEPTH) may be than the depth a
+# magnification-bounded table records before the class is refused: rounding only.
+DEPTH_TOLERANCE_MAG = 1e-9
 _LEAD_TIME_ARRAYS = ("dt_values", "dt_weights", "dt_groups")
 # The rates compared with the reference strategy's, and the columns of their ratios.
 _RATIOS = {"rate": "rate_rel", "rate_before_peak": "rate_before_peak_rel"}
@@ -270,7 +274,7 @@ def _check_known(classes) -> None:
 
 
 def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_mag_shift=None,
-                chunk_size=CHUNK_SIZE) -> pd.DataFrame:
+                chunk_size=CHUNK_SIZE, cuts=Cuts()) -> pd.DataFrame:
     """One row per slice, strategy and class, and per slice and strategy a row for the classes summed.
 
     `slices` maps a slice name to its list of strategies. A strategy in several slices is evaluated
@@ -290,7 +294,8 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     same systems. The reference's own rows have ratio 1 and error 0; all four are NaN where the
     reference's rate is 0.
 
-    `chunk_size` is that of ``evaluate_strategy``; it fixes the order of the random draws.
+    `chunk_size` is that of ``evaluate_strategy``; it fixes the order of the random draws. `cuts` are
+    the detection and identification cuts every evaluation applies (default ``Cuts()``).
 
     Raises
     ------
@@ -315,7 +320,7 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     def results_of(strategy):
         return [evaluate_strategy(samples[sn_class], strategy, _class_rng(seed, sn_class),
                                   n_realisations=n_realisations, mag_shift=mag_shifts.get(sn_class, 0.0),
-                                  chunk_size=chunk_size)
+                                  chunk_size=chunk_size, cuts=cuts)
                 for sn_class in classes]
 
     reference_results = results_of(REFERENCE)
@@ -417,25 +422,41 @@ def _bound_errors(cuts, mag_shifts, bounds) -> tuple[list[str], dict[str, dict]]
     used (the brightest its files record): a fainter cut could identify systems the sampling left out.
     A brightening shift is treated as the reduction's faint margin is (``_brightening_errors``): the
     margin that remains, the smallest ``mu_margin_mag`` the files record plus the shift, is logged, and
-    below ``MIN_FAINT_MARGIN_MAG`` the class is refused. A bounded file without the record of its bound
-    cannot be checked and is refused too.
+    below ``MIN_FAINT_MARGIN_MAG`` the class is refused. A class is refused, too, when in some filter the
+    current deepest stacked depth (``conditions.DEEPEST_DEPTH``) is deeper, by more than
+    ``DEPTH_TOLERANCE_MAG``, than the shallowest depth its files record (``deepest_depth``): the
+    strategies would then reach systems fainter than the bound was drawn for. A bounded file without
+    the record of its bound (``m_cut``, ``mu_margin_mag`` or ``deepest_depth`` in every filter) cannot be
+    checked and is refused.
 
     Returns the list of errors and, for the record, each bounded class's check: ``m_cut_recorded`` and
-    ``cuts_m_cut``, and for a brightening shift ``mag_shift``, ``mu_margin_mag`` and ``margin_remaining``.
+    ``cuts_m_cut``, ``deepest_depth_recorded`` (the shallowest recorded per filter) and
+    ``deepest_depth_current``, and for a brightening shift ``mag_shift``, ``mu_margin_mag`` and
+    ``margin_remaining``.
     """
     errors, checks = [], {}
     for sn_class, bound in sorted(bounds.items()):
         m_cuts = [m for m in bound["m_cut"] if m is not None]
         margins = [m for m in bound["mu_margin_mag"] if m is not None]
-        if len(m_cuts) < len(bound["m_cut"]) or len(margins) < len(bound["mu_margin_mag"]):
-            errors.append(f"the magnification-bounded files of {sn_class} do not all record the m_cut and "
-                          "mu_margin_mag of their bound, so the cuts cannot be checked against it")
+        depths = [d for d in bound["deepest_depth"] if isinstance(d, dict) and set(FILTERS) <= set(d)]
+        if (len(m_cuts) < len(bound["m_cut"]) or len(margins) < len(bound["mu_margin_mag"])
+                or len(depths) < len(bound["deepest_depth"])):
+            errors.append(f"the magnification-bounded files of {sn_class} do not all record the m_cut, "
+                          "mu_margin_mag and deepest_depth of their bound, so the evaluation cannot be checked "
+                          "against it")
             continue
-        check = {"m_cut_recorded": min(m_cuts), "cuts_m_cut": cuts.m_cut}
+        recorded_depth = {f: min(float(d[f]) for d in depths) for f in FILTERS}
+        check = {"m_cut_recorded": min(m_cuts), "cuts_m_cut": cuts.m_cut, "deepest_depth_recorded": recorded_depth,
+                 "deepest_depth_current": dict(DEEPEST_DEPTH)}
         if cuts.m_cut > min(m_cuts):
             errors.append(f"the cuts' m_cut of {cuts.m_cut:g} is fainter than the m_cut of {min(m_cuts):g} that the "
                           f"magnification-bounded sample of {sn_class} was drawn for: systems the bound left out "
                           "could then be identified")
+        for f in FILTERS:
+            if DEEPEST_DEPTH[f] > recorded_depth[f] + DEPTH_TOLERANCE_MAG:
+                errors.append(f"the deepest stacked depth in {f} is now {DEEPEST_DEPTH[f]:.4f} mag, deeper than the "
+                              f"{recorded_depth[f]:.4f} mag that the magnification-bounded sample of {sn_class} was "
+                              "drawn for: systems the bound left out could then be detected")
         shift = mag_shifts.get(sn_class, 0.0)
         if shift < 0:
             remaining = min(margins) + shift
@@ -554,7 +575,7 @@ def main(argv=None):
 
     samples = _load_samples(files)
     table = build_table(samples, slices, seed=args.seed, n_realisations=args.n_realisations, num_jobs=args.num_jobs,
-                        class_mag_shift=mag_shifts, chunk_size=args.chunk_size)
+                        class_mag_shift=mag_shifts, chunk_size=args.chunk_size, cuts=cuts)
     table.to_parquet(args.out / "strategy_table.parquet", index=False)
     table.to_csv(args.out / "strategy_table.csv", index=False)
     _write_meta(args.out, {**meta, "table_rows": len(table)})

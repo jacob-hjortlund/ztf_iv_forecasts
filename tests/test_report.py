@@ -8,7 +8,8 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
-from ztf_iv_forecasts.conditions import SN_CLASSES
+from ztf_iv_forecasts.conditions import DEEPEST_DEPTH, SN_CLASSES
+from ztf_iv_forecasts.identify import Cuts
 from ztf_iv_forecasts.noise import mag_to_flux
 from ztf_iv_forecasts.rates import (
     DT_QUANTILES,
@@ -541,8 +542,11 @@ def test_a_class_that_mixes_luminosity_function_models_is_refused_before_anythin
 # The guards of a magnification-bounded sample.
 
 BOUND = {"sampling": "mu_bounded", "mu_cap": 30.0, "mu_margin_mag": 1.5, "mu_floor": 3.0, "m_cut": -20.5,
-         "deepest_depth": {"g": 21.6326, "r": 21.4026, "i": 21.2726}}
+         "deepest_depth": dict(DEEPEST_DEPTH)}
 BASE = ["--seed", "1", "--slices", "cadence_only", "--n-realisations", "1"]
+# What a bounded class's entry of mu_bound_checks holds when its bound is the current one.
+CHECKED = {"m_cut_recorded": -20.5, "cuts_m_cut": -20.5, "deepest_depth_recorded": dict(DEEPEST_DEPTH),
+           "deepest_depth_current": dict(DEEPEST_DEPTH)}
 
 
 def _bound_ia(reduced, **changes):
@@ -566,13 +570,11 @@ def test_a_bounded_class_records_its_bound_and_passes_the_default_cuts(reduced, 
     meta = json.loads((out / "report_meta.json").read_text())
     assert meta["run_settings"]["Ia"]["sampling"] == ["mu_bounded"] and meta["run_settings"]["IIn"]["sampling"] == ["caustic"]
     assert meta["mu_bounds"] == {"Ia": {key: [value] for key, value in BOUND.items() if key != "sampling"}}
-    assert meta["mu_bound_checks"] == {"Ia": {"m_cut_recorded": -20.5, "cuts_m_cut": -20.5}}
+    assert meta["mu_bound_checks"] == {"Ia": CHECKED}                 # equal depths pass
 
 
 def test_a_bounded_class_refuses_a_fainter_absolute_magnitude_cut(reduced, tmp_path, monkeypatch, capsys):
     from dataclasses import dataclass
-
-    from ztf_iv_forecasts.identify import Cuts
 
     @dataclass(frozen=True)
     class FainterCuts(Cuts):
@@ -594,8 +596,8 @@ def test_a_brightening_shift_of_a_bounded_class_is_checked_against_the_margin_of
     assert any("Ia" in r.getMessage() and "0.60 mag" in r.getMessage() and "bound" in r.getMessage()
                for r in caplog.records if r.levelname == "WARNING")
     meta = json.loads((tmp_path / "a" / "report_meta.json").read_text())
-    assert meta["mu_bound_checks"]["Ia"] == {"m_cut_recorded": -20.5, "cuts_m_cut": -20.5, "mag_shift": -0.4,
-                                             "mu_margin_mag": 1.0, "margin_remaining": pytest.approx(0.6)}
+    assert meta["mu_bound_checks"]["Ia"] == CHECKED | {"mag_shift": -0.4, "mu_margin_mag": 1.0,
+                                                       "margin_remaining": pytest.approx(0.6)}
     with pytest.raises(SystemExit):
         main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE, "--class-mag-shift", "Ia=-0.6"])
     assert not (tmp_path / "b").exists()
@@ -613,3 +615,56 @@ def test_a_class_that_mixes_reddening_recalibrations_is_refused(reduced, tmp_pat
     meta = json.loads((tmp_path / "report" / "report_meta.json").read_text())
     assert meta["run_settings"]["Ia"]["sfd_recalibration"] == [0.86]
     assert meta["run_settings"]["IIn"]["sfd_recalibration"] == [1.0]
+
+
+@pytest.mark.parametrize("missing", ["m_cut", "mu_margin_mag", "deepest_depth"])
+def test_a_bounded_file_without_the_record_of_its_bound_is_refused(reduced, tmp_path, capsys, missing):
+    _record_reduction(reduced / "Ia_seed1_reduced.parquet", **BOUND)
+    _record_reduction(reduced / "Ia_seed2_reduced.parquet", **{k: v for k, v in BOUND.items() if k != missing})
+    with pytest.raises(SystemExit) as stopped:
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "report"), *BASE])
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "Ia" in err and "do not all record" in err and not (tmp_path / "report").exists()
+
+
+def test_a_bounded_class_drawn_for_shallower_depths_than_the_current_ones_is_refused(reduced, tmp_path, capsys):
+    shallower = dict(DEEPEST_DEPTH) | {"r": DEEPEST_DEPTH["r"] - 0.2}
+    _record_reduction(reduced / "Ia_seed1_reduced.parquet", **BOUND)
+    _record_reduction(reduced / "Ia_seed2_reduced.parquet", **(BOUND | {"deepest_depth": shallower}))
+    with pytest.raises(SystemExit) as stopped:
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "a"), *BASE])
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "Ia" in err and "deepest" in err and " r " in err and not (tmp_path / "a").exists()
+    # Deeper recorded depths (a bound drawn for deeper strategies than the current ones) pass, and are recorded.
+    deeper = {f: depth + 0.3 for f, depth in DEEPEST_DEPTH.items()}
+    _bound_ia(reduced, deepest_depth=deeper)
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE])
+    checks = json.loads((tmp_path / "b" / "report_meta.json").read_text())["mu_bound_checks"]["Ia"]
+    assert checks["deepest_depth_recorded"] == pytest.approx(deeper) and checks["deepest_depth_current"] == DEEPEST_DEPTH
+
+
+def test_the_cuts_given_to_build_table_are_the_cuts_applied(noisy):
+    samples = load_samples(noisy)
+    strategy = SLICES["test"][1]
+    default = build_table(samples, {"x": [strategy]}, seed=3)
+    assert (default.loc[default["sn_class"] == "Ia", "rate"] > 0.0).all()
+    impossible = build_table(samples, {"x": [strategy]}, seed=3, cuts=Cuts(min_detections=1000), num_jobs=2)
+    assert (impossible["rate"] == 0.0).all()
+    looser = Cuts(snr=3.0, min_detections=3)
+    table = build_table(samples, {"x": [strategy]}, seed=3, cuts=looser)
+    expected = evaluate_strategy(samples["Ia"], strategy, np.random.default_rng([3, SN_CLASSES.index("Ia")]), cuts=looser)
+    row = _rows_of(table, strategy, "Ia").iloc[0]
+    assert row["rate"] == expected.rate != _rows_of(default, strategy, "Ia").iloc[0]["rate"]
+
+
+def test_the_command_applies_the_cuts_it_records(reduced, tmp_path, monkeypatch):
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class NoIdentification(Cuts):
+        min_detections: int = 1000
+
+    monkeypatch.setattr("ztf_iv_forecasts.report.Cuts", NoIdentification)
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "report"), *BASE])
+    assert json.loads((tmp_path / "report" / "report_meta.json").read_text())["cuts"]["min_detections"] == 1000
+    assert (pd.read_parquet(tmp_path / "report" / "strategy_table.parquet")["rate"] == 0.0).all()
