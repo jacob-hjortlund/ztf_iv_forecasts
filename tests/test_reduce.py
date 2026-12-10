@@ -157,6 +157,22 @@ def test_a_row_drawn_in_a_magnification_region_is_weighted_by_its_monte_carlo_ar
     assert row["kept"]
 
 
+@pytest.mark.parametrize("mc_area", [np.nan, 0.0, -0.01, np.inf])
+def test_a_solved_region_row_without_a_usable_monte_carlo_area_is_an_error(mc_area):
+    params, mjd, filters, flux = _system(failed=False, area=0.06, num_images=2, delays=NEAR, peak_flux=1e6)
+    params |= {"system.mu_min": 12.5, "system.mc_area": mc_area}
+    with pytest.raises(ValueError, match=r"Ia seed 4 sample 17: .*mu_min = 12\.5.*Monte Carlo area"):
+        rd.reduce_row(params, mjd, filters, flux, SETTINGS | {"seed": 4}, sample_id=17)
+
+
+def test_a_failed_row_of_a_bounded_run_reduces_as_a_failed_row():
+    params, mjd, filters, flux = _system(**FAILED)
+    params |= {"system.mu_min": 12.5}                       # the bound was set; the solve failed: no mc_area
+    row = rd.reduce_row(params, mjd, filters, flux, SETTINGS)
+    assert row["failed"] and row["weight"] == 0.0 and np.isfinite(row["weight_sis"]) and row["weight_sis"] > 0.0
+    assert not row["kept"] and row["mu_min"] == 12.5 and row["n_draws"] == 0 and np.isnan(row["area_arcsec2"])
+
+
 def test_a_singly_imaged_row_keeps_its_weight_but_is_never_kept():
     one = [0.0, np.nan, np.nan, np.nan, np.nan]
     params, mjd, filters, flux = _system(failed=False, area=0.06, num_images=1, delays=one, peak_flux=1e7)

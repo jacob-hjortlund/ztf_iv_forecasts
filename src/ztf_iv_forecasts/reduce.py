@@ -13,7 +13,8 @@ The columns of the reduced table:
   default, and in a magnification-bounded run every system whose ``mu_min`` is unset) it is the area of
   the multiply-imaged region, the lens node's ``area``; for a system drawn in a magnification region it
   is the node's Monte Carlo estimate ``mc_area`` of the area where the total magnification is at least
-  ``mu_min``.
+  ``mu_min``. A solved system of a magnification region without a finite, positive ``mc_area`` stops
+  the reduction with an error rather than get a weight of 0.
 - ``area_contour_arcsec2``: the lens node's ``area``, the area inside the traced contour of the region
   the source was drawn from (the caustics, or the magnification region); equal to ``area_arcsec2`` in
   caustic mode.
@@ -152,12 +153,18 @@ def _optional(params, key, default):
     return default if value is None else value
 
 
-def reduce_row(params, mjd, filters, flux, settings, *, faint_margin_mag=FAINT_MARGIN_MAG) -> dict:
+def reduce_row(params, mjd, filters, flux, settings, *, faint_margin_mag=FAINT_MARGIN_MAG, sample_id=None) -> dict:
     """One system's output row: every column of the reduced table except ``seed`` and ``sample_id``.
 
     ``params`` maps ``"<node_label>.<output>"`` to the system's values, ``mjd``, ``filters`` and
     ``flux`` (the noise-free ``flux_perfect``) are its light curve, and ``settings`` is the run's
-    metadata.
+    metadata. ``sample_id``, the system's position in the run, only names it in an error.
+
+    Raises
+    ------
+    ValueError
+        If the system was drawn in a magnification region (finite ``mu_min``), did not fail, and has
+        no finite, positive Monte Carlo area: its weight would otherwise be 0 and its rate lost.
     """
     sn_class = settings["sn_class"]
     num_images = int(params["system.num_images"])
@@ -174,6 +181,12 @@ def reduce_row(params, mjd, filters, flux, settings, *, faint_margin_mag=FAINT_M
     # Set (finite) only for a system drawn in a magnification region; None or NaN in caustic mode.
     mu_min = float(_optional(params, "system.mu_min", np.nan))
     area = float(_optional(params, "system.mc_area", np.nan)) if np.isfinite(mu_min) else area_contour
+    if np.isfinite(mu_min) and not failed and not (np.isfinite(area) and area > 0.0):
+        raise ValueError(
+            f"{sn_class} seed {settings.get('seed')} sample {sample_id}: drawn in a magnification region "
+            f"(mu_min = {mu_min:g}) but its Monte Carlo area is {area}, so its weight would be lost; the lens "
+            "node gives a finite, positive mc_area whenever mu_min is set"
+        )
     t0 = float(params["explosion.t0"])
 
     weight_settings = {"z_min": settings["z_min"], "z_max": settings["z_max"], "tilted": settings["tilt_sigma"]}
@@ -305,7 +318,8 @@ def _reduce_parts(parts, partial, out, settings, seed, faint_margin_mag):
         for part in parts:
             rows = []
             for params, mjd, filters, flux in _systems(part):
-                row = reduce_row(params, mjd, filters, flux, settings, faint_margin_mag=faint_margin_mag)
+                row = reduce_row(params, mjd, filters, flux, settings, faint_margin_mag=faint_margin_mag,
+                                 sample_id=sample_id)
                 rows.append({"seed": seed, "sample_id": sample_id, **row})
                 sample_id += 1
             writer.write_table(pa.Table.from_pylist(rows, schema=schema))
