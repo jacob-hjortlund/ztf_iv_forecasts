@@ -170,3 +170,95 @@ def test_a_source_beyond_the_template_wavelength_range_stays_finite(sn_class):
     # The templates' own flux densities dip below zero in places and are kept; the lensed model
     # clips band fluxes at zero instead.
     assert np.all(np.isfinite(src.evaluate_sed(times, np.linspace(3300.0, 32900.0, 2961), state)))
+
+
+# The Goldstein et al. 2019 luminosity functions (lf_model="goldstein19").
+
+
+def test_the_goldstein19_functions_and_their_mapping_onto_our_classes():
+    assert cc.GOLDSTEIN19_LF == {"IIP": (-16.9, 1.12), "IIL": (-17.46, 0.38), "IIn": (-19.05, 0.5),
+                                 "Ib/c": (-17.51, 0.74)}
+    assert cc.LI11_II_PERCENT == {"IIP": 69.9, "IIL": 9.7}
+    assert cc.GOLDSTEIN19_IIL_FRACTION == pytest.approx(9.7 / (69.9 + 9.7)) and 0.121 < cc.GOLDSTEIN19_IIL_FRACTION < 0.123
+    assert cc.GOLDSTEIN19_MIXTURE["II"] == (("IIL", cc.GOLDSTEIN19_IIL_FRACTION), ("IIP", 1.0 - cc.GOLDSTEIN19_IIL_FRACTION))
+    assert cc.GOLDSTEIN19_MIXTURE["IIn"] == (("IIn", 1.0),)
+    for sn_class in ("IIb", "Ib", "Ic", "Ic-BL"):
+        assert cc.GOLDSTEIN19_MIXTURE[sn_class] == (("Ib/c", 1.0),)
+    assert set(cc.GOLDSTEIN19_MIXTURE) == set(cc.CC_CLASSES)
+    assert cc.LF_MODELS == ("vincenzi21", "goldstein19")
+
+
+def test_the_mixture_draw_picks_the_iil_function_below_its_probability():
+    components = cc.goldstein19_components("II")
+    assert components == ((cc.GOLDSTEIN19_IIL_FRACTION, -17.46, 0.38), (1.0 - cc.GOLDSTEIN19_IIL_FRACTION, -16.9, 1.12))
+    u = np.array([0.0, cc.GOLDSTEIN19_IIL_FRACTION - 1e-9, cc.GOLDSTEIN19_IIL_FRACTION + 1e-9, 0.999999])
+    peak = cc.peak_mag_b_from_draws(u, np.ones(4), components=components)
+    assert peak == pytest.approx([-17.46 + 0.38, -17.46 + 0.38, -16.9 + 1.12, -16.9 + 1.12])
+    assert cc.peak_mag_b_from_draws(0.99, -1.0, components=cc.goldstein19_components("IIn")) == pytest.approx(-19.55)
+
+
+def _target_moments(sn_class):
+    """Mean and standard deviation of the class's Goldstein et al. function, or of its mixture."""
+    components = cc.goldstein19_components(sn_class)
+    mean = sum(p * m for p, m, _ in components)
+    variance = sum(p * (s**2 + (m - mean) ** 2) for p, m, s in components)
+    return mean, np.sqrt(variance)
+
+
+@pytest.mark.parametrize("sn_class", cc.CC_CLASSES)
+def test_goldstein19_draws_follow_the_luminosity_function_before_host_dust(sn_class):
+    """The drawn peak M_B before host dust, the template's own Bessell B (Vega) peak plus the drawn shift, from
+    a large sample of the graph's own draws."""
+    src = cc.build_cc_source(sn_class, redshift=0.1, t0=60100.0, ra=150.0, dec=20.0, lf_model="goldstein19")
+    state = src.sample_parameters(num_samples=200_000, rng_info=np.random.default_rng(11))
+    names = cc.templates_for_class(sn_class)
+    template_peak = np.array([cc.template_peak_mag_b(name) for name in names])[state["source"]["template_index"]]
+    peak = template_peak + state["source"]["mag_shift"]
+    np.testing.assert_allclose(peak, state["peak_mag_b"]["peak_mag_b"], atol=1e-12)
+    mean, sd = _target_moments(sn_class)
+    assert peak.mean() == pytest.approx(mean, abs=0.01)
+    assert peak.std() == pytest.approx(sd, abs=0.01)
+    # Every template of the class is drawn, with equal weights, and host dust is drawn as in the default model.
+    counts = np.bincount(state["source"]["template_index"], minlength=len(names))
+    assert counts.min() > 0.9 * len(peak) / len(names)
+    assert np.mean(state["host_av"]["av"]) == pytest.approx(0.671, abs=0.01)
+
+
+def test_the_template_peak_in_b_is_sncosmos_peak_at_the_default_amplitude():
+    name = cc.templates_for_class("IIn")[0]
+    assert cc.template_peak_mag_b(name) == sncosmo.get_source(name).peakmag("bessellb", "vega")
+
+
+@functools.cache
+def _bare_goldstein19_source(sn_class):
+    src = cc.build_cc_source(sn_class, redshift=0.1, t0=60100.0, ra=150.0, dec=20.0, lf_model="goldstein19")
+    src.rest_frame_effects.clear()
+    src.set_apply_redshift(False)
+    return src
+
+
+@pytest.mark.parametrize("sn_class,k,name", [pytest.param(sn_class, k, name, id=name) for sn_class in cc.CC_CLASSES
+                                              for k, name in enumerate(cc.templates_for_class(sn_class))])
+def test_every_goldstein19_template_emits_its_drawn_peak_b_magnitude(sn_class, k, name):
+    """With no host dust, the peak rest-frame Bessell B (Vega) absolute magnitude of the light the source emits
+    is the drawn peak M_B. The emitted light is sampled every 0.05 days: on the 0.25-day grid of the R-band
+    test above, v19-1993j-corr, whose template has phase nodes 0.05 days apart at its peak, comes out
+    0.046 mag off through the re-interpolation alone."""
+    src = _bare_goldstein19_source(sn_class)
+    state = src.sample_parameters(given_args={"template": {"template_index": k}}, num_samples=1,
+                                  rng_info=np.random.default_rng(k))
+    band = sncosmo.get_bandpass("bessellb")
+    wave = np.arange(band.minwave() - 100.0, band.maxwave() + 101.0, 10.0)
+    phase = np.arange(src.minphase(state), src.maxphase(state), 0.05)
+    flam = fnu_to_flam(src.evaluate_sed(60100.0 + phase, wave, state), wave, wave_unit=u.AA, fnu_unit=u.nJy,
+                       flam_unit=u.erg / u.s / u.cm**2 / u.AA)
+    peak = sncosmo.TimeSeriesSource(phase, wave, flam).peakmag("bessellb", "vega") - state["source"]["distmod"]
+    assert peak == pytest.approx(state["peak_mag_b"]["peak_mag_b"], abs=0.01)
+
+
+def test_an_unknown_luminosity_function_model_is_refused():
+    with pytest.raises(ValueError, match="li11"):
+        cc.build_cc_source("II", redshift=0.1, t0=60100.0, ra=150.0, dec=20.0, lf_model="li11")
+    with pytest.raises(ValueError, match="vincenzi21"):
+        cc.check_lf_model("Goldstein19")
+    cc.check_lf_model("goldstein19")

@@ -1,4 +1,16 @@
-"""The core-collapse source populations: Vincenzi et al. 2019 template sets, rates, host dust, calibration."""
+"""The core-collapse source populations: Vincenzi et al. 2019 template sets, rates, host dust, and the
+brightness of each class under one of two luminosity-function models (``conditions.LF_MODELS``).
+
+- ``"vincenzi21"`` (the default): each class gets one magnitude offset and one Gaussian smear, applied
+  to all its templates, so that its peak Bessell R (Vega) absolute magnitudes after host dust have the
+  mean and r.m.s. of ``LF_TARGETS``; the templates keep their relative brightness.
+- ``"goldstein19"``: each draw's peak Bessell B (Vega) absolute magnitude before host dust comes from
+  the Gaussian functions of Goldstein et al. 2019 (``GOLDSTEIN19_LF``, mapped onto our classes by
+  ``GOLDSTEIN19_MIXTURE``), and the drawn template is scaled so that its own B-band peak equals it; the
+  templates do not keep their relative brightness and ``TEMPLATE_MAG_CORRECTION`` plays no part.
+
+In both, the host dust is applied on top, and the template is chosen with equal weights.
+"""
 
 import functools
 from dataclasses import dataclass
@@ -17,7 +29,7 @@ from lightcurvelynx.models.physical_model import SEDModel
 from lightcurvelynx.utils.extrapolate import LinearDecay, ZeroPadding
 from scipy.integrate import quad
 
-from ztf_iv_forecasts.conditions import CC_CLASSES
+from ztf_iv_forecasts.conditions import CC_CLASSES, DEFAULT_LF_MODEL, LF_MODELS
 from ztf_iv_forecasts.cosmology import COSMO
 
 # Shivvers et al. 2017 class percentages, as tabulated by Vincenzi et al. 2019.
@@ -32,6 +44,26 @@ LF_TARGETS = {
     "Ib": (-16.07, 1.34),
     "Ic": (-16.75, 0.97),
     "Ic-BL": (-16.79, 0.95),
+}
+
+# Goldstein, Nugent & Goobar 2019 (arXiv:1809.10147), Table 1: Gaussian luminosity functions of the
+# peak absolute magnitude, rest-frame Bessell B, Vega system, as (mean, sigma), for their four classes.
+GOLDSTEIN19_LF = {"IIP": (-16.9, 1.12), "IIL": (-17.46, 0.38), "IIn": (-19.05, 0.5), "Ib/c": (-17.51, 0.74)}
+# The volume-limited percentages of SNe II-P and II-L among SNe II, Li et al. 2011 (MNRAS 412, 1441),
+# Table 7. They set the share of the IIL function among type II draws.
+LI11_II_PERCENT = {"IIP": 69.9, "IIL": 9.7}
+# The probability that a type II draw uses the IIL function (it uses IIP otherwise): about 0.122.
+GOLDSTEIN19_IIL_FRACTION = LI11_II_PERCENT["IIL"] / (LI11_II_PERCENT["IIP"] + LI11_II_PERCENT["IIL"])
+# Each of our classes as a mixture of Goldstein et al. functions: (function, probability) pairs, the
+# probabilities summing to one. A class with one function always uses it. Any type II template can
+# receive either of the two type II functions; the templates are not split into IIP and IIL sets.
+GOLDSTEIN19_MIXTURE = {
+    "II": (("IIL", GOLDSTEIN19_IIL_FRACTION), ("IIP", 1.0 - GOLDSTEIN19_IIL_FRACTION)),
+    "IIn": (("IIn", 1.0),),
+    "IIb": (("Ib/c", 1.0),),
+    "Ib": (("Ib/c", 1.0),),
+    "Ic": (("Ib/c", 1.0),),
+    "Ic-BL": (("Ib/c", 1.0),),
 }
 
 # Native offsets for two templates that peak about 4 mag fainter than the rest of their classes:
@@ -156,6 +188,45 @@ def mag_shift_for_template(template_index, smear_draw, *, shifts):
     return np.asarray(shifts)[np.asarray(template_index, dtype=int)] + smear_draw
 
 
+def check_lf_model(lf_model):
+    """Raise ValueError unless ``lf_model`` names one of the luminosity-function models ``LF_MODELS``."""
+    if lf_model not in LF_MODELS:
+        raise ValueError(f"Unknown luminosity-function model {lf_model!r}; expected one of {LF_MODELS}.")
+
+
+def goldstein19_components(sn_class):
+    """The class's Goldstein et al. 2019 luminosity function as ``(probability, mean, sigma)`` components,
+    in the order of ``GOLDSTEIN19_MIXTURE``; mean and sigma are peak Bessell B (Vega) magnitudes."""
+    return tuple((probability, *GOLDSTEIN19_LF[name]) for name, probability in GOLDSTEIN19_MIXTURE[sn_class])
+
+
+@functools.cache
+def template_peak_mag_b(template):
+    """Peak absolute magnitude (Bessell B, Vega) of a template at its default amplitude, as sncosmo's
+    ``peakmag`` defines the peak. No native correction is added."""
+    return float(_template_source(template).peakmag("bessellb", "vega"))
+
+
+def peak_mag_b_from_draws(u_component, gauss, *, components):
+    """Peak Bessell B magnitude from a mixture of Gaussians, given a uniform and a standard-normal draw.
+
+    ``components`` are ``(probability, mean, sigma)``, the probabilities summing to one. The uniform draw
+    ``u_component`` in [0, 1) picks the first component whose cumulative probability exceeds it, and the
+    magnitude is that component's ``mean + sigma * gauss``.
+    """
+    cumulative = np.cumsum([probability for probability, _, _ in components])
+    pick = np.minimum(np.searchsorted(cumulative, np.asarray(u_component), side="right"), len(components) - 1)
+    means = np.array([mean for _, mean, _ in components])
+    sigmas = np.array([sigma for _, _, sigma in components])
+    return means[pick] + sigmas[pick] * np.asarray(gauss)
+
+
+def mag_shift_to_peak(template_index, peak_mag, *, template_peaks):
+    """Magnitude shift that brings the chosen template's own peak (its entry in ``template_peaks``) to
+    ``peak_mag``."""
+    return peak_mag - np.asarray(template_peaks)[np.asarray(template_index, dtype=int)]
+
+
 class TemplateSetModel(SEDModel):
     """An SED model that evaluates one sncosmo template, chosen per sample, from a set.
 
@@ -249,11 +320,68 @@ class TemplateSetModel(SEDModel):
         )
 
 
-def build_cc_source(sn_class, *, redshift, t0, ra, dec):
-    """Wire one core-collapse class into a TemplateSetModel with host dust, as lightcurvelynx nodes."""
-    templates = templates_for_class(sn_class)
+def _vincenzi21_mag_shift(sn_class, templates, template):
+    """The ``mag_shift`` node of the default model: the class offset, the template's native correction
+    and a Gaussian smear (node ``smear``), calibrated by ``calibrate_class``."""
     calibration = calibrate_class(sn_class)
     shifts = tuple(calibration.offset + TEMPLATE_MAG_CORRECTION.get(name, 0.0) for name in templates)
+    smear = NumpyRandomFunc(
+        "normal", loc=0.0, scale=calibration.smear, outputs=["smear_draw"], node_label="smear"
+    )
+    return FunctionNode(
+        mag_shift_for_template,
+        template_index=template.template_index,
+        smear_draw=smear.smear_draw,
+        fixed_params={"shifts": shifts},
+        outputs=["mag_shift"],
+        node_label="mag_shift",
+    )
+
+
+def _goldstein19_mag_shift(sn_class, templates, template):
+    """The ``mag_shift`` node of the Goldstein et al. 2019 model.
+
+    The node ``lf_component`` draws a uniform number that picks the component of the class's mixture
+    (it is drawn, and unused, for a class with one component too), ``lf_gauss`` a standard-normal
+    number, and ``peak_mag_b`` (output ``peak_mag_b``) turns them into the peak Bessell B (Vega)
+    absolute magnitude before host dust. ``mag_shift`` scales the chosen template so that its own peak
+    in B, ``template_peak_mag_b``, equals that magnitude.
+    """
+    component = NumpyRandomFunc("uniform", low=0.0, high=1.0, outputs=["u"], node_label="lf_component")
+    gauss = NumpyRandomFunc("normal", loc=0.0, scale=1.0, outputs=["gauss"], node_label="lf_gauss")
+    peak = FunctionNode(
+        peak_mag_b_from_draws,
+        u_component=component.u,
+        gauss=gauss.gauss,
+        fixed_params={"components": goldstein19_components(sn_class)},
+        outputs=["peak_mag_b"],
+        node_label="peak_mag_b",
+    )
+    return FunctionNode(
+        mag_shift_to_peak,
+        template_index=template.template_index,
+        peak_mag=peak.peak_mag_b,
+        fixed_params={"template_peaks": tuple(template_peak_mag_b(name) for name in templates)},
+        outputs=["mag_shift"],
+        node_label="mag_shift",
+    )
+
+
+def build_cc_source(sn_class, *, redshift, t0, ra, dec, lf_model=DEFAULT_LF_MODEL):
+    """Wire one core-collapse class into a TemplateSetModel with host dust, as lightcurvelynx nodes.
+
+    ``lf_model`` names the luminosity-function model (``LF_MODELS``; see the module docstring). Either
+    way the node ``mag_shift`` (output ``mag_shift``) gives the magnitude shift applied to the chosen
+    template at its default amplitude. With the default the nodes, their labels and the order of the
+    random draws are those of the model before the option was added.
+
+    Raises
+    ------
+    ValueError
+        If ``sn_class`` is not a core-collapse class or ``lf_model`` is not in ``LF_MODELS``.
+    """
+    check_lf_model(lf_model)
+    templates = templates_for_class(sn_class)
 
     template = NumpyRandomFunc(
         "integers", low=0, high=len(templates), outputs=["template_index"], node_label="template"
@@ -263,17 +391,10 @@ def build_cc_source(sn_class, *, redshift, t0, ra, dec):
     )
     host_av = FunctionNode(host_av_from_quantile, u=host_av_quantile.u, outputs=["av"], node_label="host_av")
     host_ebv = BasicMathNode("av / 3.1", av=host_av.av, outputs=["ebv"], node_label="host_ebv")
-    smear = NumpyRandomFunc(
-        "normal", loc=0.0, scale=calibration.smear, outputs=["smear_draw"], node_label="smear"
-    )
-    mag_shift = FunctionNode(
-        mag_shift_for_template,
-        template_index=template.template_index,
-        smear_draw=smear.smear_draw,
-        fixed_params={"shifts": shifts},
-        outputs=["mag_shift"],
-        node_label="mag_shift",
-    )
+    if lf_model == "goldstein19":
+        mag_shift = _goldstein19_mag_shift(sn_class, templates, template)
+    else:
+        mag_shift = _vincenzi21_mag_shift(sn_class, templates, template)
     distmod = DistModFromRedshift(redshift, cosmology=COSMO, node_label="distmod")
     source = TemplateSetModel(
         templates,
