@@ -173,7 +173,8 @@ def test_every_rate_comes_with_its_effective_sample_size_and_the_share_of_its_la
         assert getattr(r, f"{name}_se") == pytest.approx(getattr(r, f"{rate}_se") * 5.0)
     sparse = evaluate_strategy(s, Strategy((4, 4, 4), (1, 1, 1), False), np.random.default_rng(0))
     assert not sparse.uses_budget and sparse.rate_se > 0.0
-    assert np.isnan([sparse.yield_per_year_se, sparse.yield_spec_per_year_se, sparse.yield_before_peak_per_year_se]).all()
+    assert np.isnan([sparse.yield_per_year_se, sparse.yield_spec_per_year_se,
+                     sparse.yield_before_peak_per_year_se]).all()
     none = evaluate_strategy(s, NIGHTLY, np.random.default_rng(0), mag_shift=30.0)
     assert none.rate == 0.0 and none.n_identified == 0 and np.isnan(none.top_share)
     assert (none.ess, none.ess_spec, none.ess_before_peak) == (0.0, 0.0, 0.0)

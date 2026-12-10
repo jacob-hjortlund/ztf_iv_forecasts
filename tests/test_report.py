@@ -78,7 +78,8 @@ def _rows_of(table, strategy, sn_class):
 
 def test_a_row_does_not_depend_on_the_strategies_classes_or_threads_it_is_evaluated_with(noisy):
     samples = load_samples(noisy)
-    a, b, c = Strategy((2, 2, 2), (1, 1, 1), True), Strategy((1, 2, 3), (2, 1, 1), False), Strategy((4, 4, 4), (2, 2, 2), False)
+    a, b = Strategy((2, 2, 2), (1, 1, 1), True), Strategy((1, 2, 3), (2, 1, 1), False)
+    c = Strategy((4, 4, 4), (2, 2, 2), False)
     alone = build_table(samples, {"x": [b]}, seed=4)
     crowd = build_table(samples, {"x": [a, b, c]}, seed=4, num_jobs=3)
     reordered = build_table(samples, {"y": [c, a], "x": [b]}, seed=4)
@@ -175,7 +176,8 @@ def test_every_row_has_its_ratio_to_the_reference_strategy_with_a_paired_error(n
             assert 0.0 < row[f"{name}_se"] < row[name]
     with_reference = build_table(samples, {"x": [strategy, REFERENCE]}, seed=8)
     cols = ["rate_rel", "rate_rel_se", "rate_before_peak_rel", "rate_before_peak_rel_se"]
-    pd.testing.assert_frame_equal(_rows_of(with_reference, strategy, "all")[cols], _rows_of(table, strategy, "all")[cols])
+    pd.testing.assert_frame_equal(_rows_of(with_reference, strategy, "all")[cols],
+                                  _rows_of(table, strategy, "all")[cols])
     reference_rows = with_reference[with_reference["label"] == REFERENCE.label()]
     assert (reference_rows[["rate_rel", "rate_before_peak_rel"]] == 1.0).all().all()
     assert (reference_rows[["rate_rel_se", "rate_before_peak_rel_se"]] == 0.0).all().all()

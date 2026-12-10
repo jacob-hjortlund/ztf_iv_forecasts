@@ -124,7 +124,8 @@ def test_the_cadence_figure_draws_the_values_of_the_class_chosen(tmp_path):
         _, y, _, _ = _series(top, f"rate {mode}")
         np.testing.assert_allclose(y, _rows(table, "cadence_only", "Ia", staggered)["rate"])
     labels = [t.get_text() for t in bottom.get_legend().get_texts()]
-    assert any("16-84% range of the lead times" in t for t in labels) and any("error of the median" in t for t in labels)
+    assert any("16-84% range of the lead times" in t for t in labels)
+    assert any("error of the median" in t for t in labels)
     assert top.get_ylim()[0] == 0 and middle.get_ylim()[0] == 0
 
 
@@ -134,7 +135,8 @@ def test_the_filter_figure_draws_the_yield_before_peak_relative_to_the_reference
     assert "SN IIn" in fig.get_suptitle() and "5%" in fig.get_supxlabel()
     g_panel = fig.axes[0]
     rows = table[(table["slice"] == "one_filter") & (table["sn_class"] == "IIn") & ~table["staggered"]]
-    mine = rows[rows["cadence"].map(lambda c: c[1:] == (3, 3)) & rows["exposures"].map(lambda e: e[0] == 1 and e[1:] == (1, 1))]
+    mine = rows[rows["cadence"].map(lambda c: c[1:] == (3, 3))
+                & rows["exposures"].map(lambda e: e[0] == 1 and e[1:] == (1, 1))]
     mine = mine.sort_values("cadence", key=lambda c: c.map(lambda v: v[0]))
     x, y, is_open, bars = _series(g_panel, "g 1")
     np.testing.assert_allclose(x, mine["cadence"].map(lambda c: c[0]))
@@ -153,7 +155,8 @@ def test_the_area_figure_offsets_the_cadences_and_leaves_out_missing_yields(tmp_
     table.loc[missing, "yield_before_peak_per_year"] = np.nan
     fig = plot_area_depth(table, tmp_path / "c.pdf")
     left, right = fig.axes[:2]
-    assert right.get_ylabel().startswith("lensed SNe identified before peak per year") and "all classes" in fig.get_suptitle()
+    assert right.get_ylabel().startswith("lensed SNe identified before peak per year")
+    assert "all classes" in fig.get_suptitle()
     for cadence, side in ((2, -1), (3, 1)):
         rows = table[(table["slice"] == "area_depth") & (table["sn_class"] == "all")
                      & table["cadence"].map(lambda c: c[0] == cadence)].sort_values(

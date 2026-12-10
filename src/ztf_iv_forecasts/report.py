@@ -104,7 +104,7 @@ def _file_records(files) -> dict[str, list[dict]]:
         for path in paths:
             metadata = pq.read_metadata(path)
             recorded = {key.decode(): json.loads(value) for key, value in (metadata.metadata or {}).items()
-                        if key.decode() in ("num_samples", "reduce_commit", "faint_margin")}
+                        if key.decode() in ("num_samples", *_REDUCTION_KEYS)}
             num_samples = recorded.get("num_samples")
             if num_samples is not None and num_samples != metadata.num_rows:
                 raise ValueError(
@@ -293,8 +293,9 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     strategies = list(dict.fromkeys(s for members in slices.values() for s in members))
 
     def results_of(strategy):
-        return [evaluate_strategy(samples[sn_class], strategy, _class_rng(seed, sn_class), n_realisations=n_realisations,
-                                  mag_shift=mag_shifts.get(sn_class, 0.0), chunk_size=chunk_size)
+        return [evaluate_strategy(samples[sn_class], strategy, _class_rng(seed, sn_class),
+                                  n_realisations=n_realisations, mag_shift=mag_shifts.get(sn_class, 0.0),
+                                  chunk_size=chunk_size)
                 for sn_class in classes]
 
     reference_results = results_of(REFERENCE)
