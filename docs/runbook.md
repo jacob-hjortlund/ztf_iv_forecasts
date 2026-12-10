@@ -215,8 +215,11 @@ in the same change (section 1): a seed's E(B-V) values are now 0.86 times those 
   (design, "Amendments of 2026-12-10"). Each system's lens node draws the source where the total
   magnification is at least `mu_min`, set from the supernova's unlensed peak magnitudes and the lens
   redshift so that no system the deepest strategy could identify is left out (with a margin of
-  1.5 mag, capped at 30), and weights it by the Monte Carlo area of that region; a system whose
-  `mu_min` would be below 3 is drawn inside the caustics as usual.
+  1.5 mag by default, capped at 30), and weights it by the Monte Carlo area of that region; a system
+  whose `mu_min` would be below 3 is drawn inside the caustics as usual.
+- `MU_MARGIN_MAG=<mag>` passes `--mu-margin-mag`, the margin of the bound, and only together with
+  `MU_BOUNDED=1` (without it the script ignores the variable with a warning, and the command line
+  refuses the option). See "The margin of the bound" below.
 
 For example, a magnification-bounded core-collapse array with the Goldstein et al. functions:
 
@@ -251,6 +254,36 @@ source, or whose region cannot be built, is a failed system as before and counts
 gate. A solved system of a magnification region without a finite, positive Monte Carlo area stops the
 reduction with an error naming it, rather than get a weight of 0 (the lens node always gives one, so
 this would mean a change in lightcurvelynx or caustics).
+
+**The margin of the bound.** A system's minimum magnification is `mu_min = min(30, mu_need / 10 **
+(0.4 * margin))`, where `mu_need` is the magnification at which it could just be bright enough for the
+deepest strategy and the absolute-magnitude cut; below 3 the system is drawn in caustic mode. The
+margin is 1.5 mag unless `MU_MARGIN_MAG` (`--mu-margin-mag`) sets another; it must be finite and at
+least 0.5 mag (`conditions.MIN_MARGIN_MAG`), or the run stops before anything is deleted. The run's
+metadata and the reduced tables record it (`mu_margin_mag`). In the pilot the noise needed about
+0.2 mag of it (no identified SN Ia had a total magnification below 0.83 of its needed one); the rest
+buys room for a brightening `--class-mag-shift` in the report, which checks a shift against the
+smallest margin a class's tables record: a margin m allows shifts down to -(m - 0.5) mag. A class's
+tables may mix margins (each is an unbiased sample of the identifiable systems). A smaller margin draws
+more systems in a region and spends more of each region's draws where the system is bright. The gain
+in effective sample of bright systems per simulated system, against the unbounded sampling, estimated
+from the pilot (bright systems, the `vincenzi21` functions, the pooled magnification distribution of
+all classes; floor 3, cap 30; `docs/pilot/analysis/mu_bounded_margin_gain.py`):
+
+| class | 1.5 mag | 1.0 | 0.75 | 0.5 |
+|---|---|---|---|---|
+| Ia | 3.6 | 8.3 | 13.5 | 21.2 |
+| II | 16.2 | 35.1 | 48.7 | 65.8 |
+| IIb | 1.8 | 2.1 | 2.3 | 2.3 |
+| IIn | 7.4 | 23.1 | 35.2 | 51.0 |
+| Ib | 10.6 | 18.3 | 20.7 | 22.5 |
+| Ic | 16.9 | 54.8 | 73.2 | 93.3 |
+| Ic-BL | 4.4 | 10.7 | 15.6 | 25.1 |
+
+The choice of the margin, between sample size and room for brightening shifts, is the author's. On
+the pilot's own SN Ia seeds (16,000 systems) the bounded sampling at the default margin reproduced the
+pilot's rates within their errors and grew the effective sample 3.0 times for the bright rate and 1.5
+times for the identified rate (design, "Amendments of 2026-12-10", "The paired validation").
 
 Monitor:
 
@@ -366,7 +399,8 @@ record: it stops with an error for a class whose tables mix two luminosity-funct
 sampling modes or two reddening factors (a table that records none counts as `vincenzi21`, `caustic`
 and 1.0), and for a magnification-bounded class whose bound does not cover the evaluation (an
 absolute-magnitude cut fainter than the bound's `m_cut`, a brightening `--class-mag-shift` that leaves
-less than 0.5 mag of the bound's margin, which it logs as it logs the reduction's faint margin, a
+less than 0.5 mag of the smallest margin the class's tables record, which it logs as it logs the
+reduction's faint margin, a
 current deepest depth deeper than the bound's in some filter, or a table that lacks the record of its
 bound). The cuts it checks and records are the cuts it applies. The script writes
 `strategy_table.parquet` and `strategy_table.csv` (one row per

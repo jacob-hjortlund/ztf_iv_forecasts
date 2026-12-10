@@ -717,6 +717,35 @@ comparison and the magnification-marginalised cross-check as not available (the 
 low-magnification positions, and its pooled magnifications are truncated), and keeps the bright rate,
 its effective sample size, the largest share and the convergence tables.
 
+**The margin as a run option (implementation).** The margin of step 3 is a run option:
+`mu_min = min(MU_CAP, mu_need / 10 ** (0.4 * m))` with the margin m from `--mu-margin-mag`
+(`MU_MARGIN_MAG=<mag>` in the job script, both only with the bounded sampling), 1.5 mag by default. It
+must be finite and at least 0.5 mag (`conditions.MIN_MARGIN_MAG`, which is also the smallest margin the
+report accepts after a brightening shift, so a run at the minimum passes the report without one); any
+other value is refused before anything is deleted or simulated. The run metadata and the reduced
+table's schema record the margin a run used (`mu_margin_mag`), and the report checks a brightening
+`--class-mag-shift` against the smallest margin a class's files record: a margin m allows shifts down
+to -(m - 0.5) mag. Files of one class with different margins may be pooled, since each is an unbiased
+sample of the identifiable systems. In the pilot the noise at the detection and magnitude limits
+needed about 0.2 mag of the margin (no identified SN Ia had a total magnification below 0.83 of its
+needed one); the rest buys room for brightening shifts at a cost in sample size. Estimated from the
+pilot, for bright systems, with the `vincenzi21` functions and the pooled magnification distribution
+of all classes (floor 3, cap 30; `docs/pilot/analysis/mu_bounded_margin_gain.py`), the gain in
+effective sample of bright systems per simulated system, against the unbounded sampling, is:
+
+| class | 1.5 mag | 1.0 | 0.75 | 0.5 |
+|---|---|---|---|---|
+| Ia | 3.6 | 8.3 | 13.5 | 21.2 |
+| II | 16.2 | 35.1 | 48.7 | 65.8 |
+| IIb | 1.8 | 2.1 | 2.3 | 2.3 |
+| IIn | 7.4 | 23.1 | 35.2 | 51.0 |
+| Ib | 10.6 | 18.3 | 20.7 | 22.5 |
+| Ic | 16.9 | 54.8 | 73.2 | 93.3 |
+| Ic-BL | 4.4 | 10.7 | 15.6 | 25.1 |
+
+The choice of the margin is the author's. With the default margin a bounded run draws what it drew
+before the option existed (a test pins the bound's draws recorded at commit 7bc4716).
+
 **The validation run.** With the code of commit 76fb6c6, 16 workers and 125 systems per batch: SN Ia,
 magnification-bounded, 2,000 systems, seed 101 (`runs/mu_bounded_check/`, not in the repository),
 compared with the unbounded overnight pilot (16,000 SN Ia systems, seeds 1 to 8, code that differs only
@@ -751,3 +780,46 @@ ratio of the summed image magnification to `mu_min` is 0.996. The simulation too
 3.24 core-seconds per system (the pilot's SN Ia runs: a median of 3.02). A core-collapse smoke run
 (IIn, bounded, `goldstein19`, 500 systems, seed 102) simulated, reduced, summarised and reported
 without error: 379 systems in a region, none failed.
+
+**The paired validation.** The controller then ran the bounded SN Ia sampling on the pilot's own seeds
+(1 to 8, 2,000 systems each, 16,000 in all, 12 workers and 125 systems per batch, so with the pilot's
+batches) into `runs/mu_bounded_paired/` (not in the repository), simulated and reduced at 5e5dfee: its
+tables' schema does not record `sfd_recalibration`, which came later (their run metadata does, 0.86).
+`docs/pilot/analysis/mu_bounded_paired.py` compares it with the pilot system by system,
+`docs/pilot/analysis/mu_bounded_own_bound.py` tests the region weights and
+`docs/pilot/analysis/mu_bounded_high_mu_rate.py` compares the rate above high magnifications; the
+numbers below are their output on the complete run. Sources and lenses are identical in all 16,000
+rows; 9,734 systems (60.8%) were drawn in a magnification region, and every one of the 6,266 drawn in
+caustic mode repeats the pilot's draw (the same total magnification and number of images; its peak is
+brighter by a median 0.019 mag in r through the recalibrated reddening).
+
+| quantity (per 1000 deg² per year) | bounded | pilot | paired difference |
+|---|---|---|---|
+| identified, `g1x/3 r1x/3 i1x/3 shared` | 0.1286 ± 0.0216 (ess 35.3) | 0.1082 ± 0.0225 (ess 23.1) | +0.0204 ± 0.0136 (1.50 s.e.) |
+| identified before peak | 0.1058 ± 0.0194 | 0.0940 ± 0.0220 | |
+| spectroscopic | 0.0438 ± 0.0074 | 0.0326 ± 0.0075 | |
+| bright rate, direct | 0.4302 ± 0.0351 (ess 148.5) | 0.3529 ± 0.0501 (ess 49.5) | +0.0773 ± 0.0469 (1.65 s.e.) |
+
+The bounded direct bright rate is 0.968 ± 0.081 of the pilot's magnification-marginalised estimate,
+0.4444 ± 0.0088 (−0.39 combined s.e.). Split by how the bounded run drew the systems, the identified
+rate is 0.0380 ± 0.0094 (ess 16.1) from the systems drawn in a region against the pilot's 0.0188 ±
+0.0110 (ess 2.9) from the same systems, and 0.0906 ± 0.0195 against 0.0894 ± 0.0196 from those drawn
+in caustic mode (paired difference +0.0012 ± 0.0015, from the reddening alone). The most direct test
+of the region weights: for each of the 9,734 region systems, the rate of multiply imaged positions at or
+above its own `mu_min`, which the bounded run samples exactly and the pilot estimates from the rows of
+the same systems with `mu_total >= mu_min` (672 of them), is 1.034 ± 0.072 times the pilot's (paired
+error); by range of `mu_min` the ratio is 1.106 ± 0.075 for [3, 5), 0.939 ± 0.121 for [5, 10),
+1.567 ± 0.306 for [10, 20), 0.746 ± 0.446 for [20, 30) and 0.786 ± 0.309 at the cap of 30 (421, 183, 35,
+10 and 23 pilot rows). The rate of multiply imaged systems above a total magnification, which the
+bounded run samples completely from 30 on, is bounded over pilot 0.867 ± 0.194 above 30 (−0.60 s.e.;
+effective sample 722 against 21), 0.750 ± 0.259 above 50 (−0.73 s.e.) and 0.873 ± 0.657 above 100
+(−0.17 s.e.); the script's line above 300 is left out, since the pilot has a single system there and
+its standard error means nothing. No system failed; 119
+were singly imaged, none kept. The Monte Carlo area is a median 0.983 of the contour area (mean 0.968,
+range 0.578 to 1.258); `n_draws` in the regions has a median of 4, a 99% quantile of 218 and a maximum
+of 1,682; the smallest ratio of the summed image magnification to `mu_min` is 0.984. The effective
+sample grew 3.0 times for the bright rate (148.5 against 49.5, next to the estimate of 3.6 in the table
+above) and 1.5 times for the identified rate (35.3 against 23.1). Most of the variance of the bounded
+SN Ia identified rate sits in systems drawn in caustic mode (81% of the sum of squared contributions)
+and in systems that need a total magnification between 6 and 12 (77%), just under the 11.9 at which
+the default bound starts to draw in a region.
