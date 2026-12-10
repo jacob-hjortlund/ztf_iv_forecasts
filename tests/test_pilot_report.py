@@ -314,3 +314,69 @@ def test_the_summary_refuses_a_class_that_mixes_luminosity_function_models(tmp_p
     _write_recorded(tmp_path / "IIn_seed2_reduced.parquet", _frame().assign(sn_class="IIn", seed=2),
                     lf_model="vincenzi21")
     write_summary(paths, tmp_path / "summary.md")
+
+
+# A magnification-bounded run.
+
+BOUNDED = {"sampling": "mu_bounded", "mu_cap": 30.0, "mu_margin_mag": 1.5, "mu_floor": 3.0, "m_cut": -20.5,
+           "deepest_depth": {"g": 21.6326, "r": 21.4026, "i": 21.2726}}
+NOT_DEFINED = ["ess_all", "ess_kept", "bright_rate_marg", "bright_rate_marg_se", "ess_bright_marg", "marg_tail_share",
+               "lensed_rate_per_1000deg2", "lensed_rate_se", "kept_rate_per_1000deg2", "z_source_q95_kept"]
+
+
+def _cells(text, first):
+    """The cells of the first table row of ``text`` that starts with ``| first |``, keyed by the header."""
+    lines = text.splitlines()
+    row = next(i for i, line in enumerate(lines) if line.startswith(f"| {first} |"))
+    header = next(lines[i] for i in range(row, -1, -1) if lines[i].startswith("| class |") or lines[i].startswith("| seeds |"))
+    return dict(zip([c.strip() for c in header.strip("|").split("|")], [c.strip() for c in lines[row].strip("|").split("|")]))
+
+
+def test_a_bounded_class_writes_what_it_cannot_estimate_as_not_available(tmp_path):
+    paths = _write_recorded(tmp_path / "Ia_seed1_reduced.parquet", _ten_rows(), **BOUNDED)
+    write_summary(paths, tmp_path / "summary.md")
+    text = (tmp_path / "summary.md").read_text()
+    cells = _cells(text, "Ia")
+    assert all(cells[key] == "n/a" for key in NOT_DEFINED)
+    assert cells["bright_rate_per_1000deg2"] == f"{SR_PER_1000_DEG2 * 4.0 / 10.0:.4g}" and cells["n_bright"] == "2"
+    assert cells["ess_bright"] != "n/a" and cells["top_share_bright"] == "0.75" and cells["n_failed"] == "4"
+    assert "not available" in text and "no source positions of low magnification" in text
+    assert any(line.startswith("| Ia | vincenzi21 | mu_bounded |") for line in text.splitlines())
+    convergence = _cells(text, "1")
+    assert convergence["bright_rate_per_1000deg2"] != "n/a" and convergence["bright_rate_marg"] == "n/a"
+    assert convergence["marg_tail_share"] == "n/a" and "Failure gate: FAIL" in text
+
+
+def test_a_caustic_summary_says_nothing_of_a_bound(tmp_path):
+    write_summary(_write_recorded(tmp_path / "Ia_seed1_reduced.parquet", _ten_rows()), tmp_path / "summary.md")
+    text = (tmp_path / "summary.md").read_text()
+    assert "n/a" not in text and "no source positions of low magnification" not in text
+
+
+def test_the_magnification_pool_leaves_out_the_bounded_classes(tmp_path):
+    caustic = _write_recorded(tmp_path / "Ia_seed1_reduced.parquet", _frame())
+    bounded = _write_recorded(tmp_path / "II_seed1_reduced.parquet", _frame().assign(sn_class="II", mu_total=1000.0),
+                              **BOUNDED)
+    write_summary(caustic, tmp_path / "alone.md")
+    write_summary(caustic + bounded, tmp_path / "both.md")
+    alone, both = ((tmp_path / name).read_text() for name in ("alone.md", "both.md"))
+    assert _cells(alone, "Ia")["bright_rate_marg"] == _cells(both, "Ia")["bright_rate_marg"] != "n/a"
+
+
+@pytest.mark.parametrize("bounded_side", ["tilted", "plain"])
+def test_the_tilted_versus_plain_comparison_is_not_available_for_a_bounded_run(tmp_path, bounded_side):
+    tilted = _write_recorded(tmp_path / "tilted.parquet", _frame(), **(BOUNDED if bounded_side == "tilted" else {}))
+    plain = _write_recorded(tmp_path / "plain.parquet", _frame(), **(BOUNDED if bounded_side == "plain" else {}))
+    write_summary(tilted, tmp_path / "summary.md", plain_paths=plain)
+    text = (tmp_path / "summary.md").read_text()
+    assert "Tilted versus plain draw" in text and "| plain |" not in text and "Difference:" not in text
+    comparison = text.split("Tilted versus plain draw")[1].split("\n\n")[0]
+    assert "not available" in comparison and "magnification-bounded" in comparison
+
+
+def test_the_summary_refuses_a_class_that_mixes_sampling_modes(tmp_path):
+    paths = _write_recorded(tmp_path / "Ia_seed1_reduced.parquet", _frame())
+    paths += _write_recorded(tmp_path / "Ia_seed2_reduced.parquet", _frame().assign(seed=2), **BOUNDED)
+    with pytest.raises(ValueError, match="Ia.*sampling"):
+        write_summary(paths, tmp_path / "summary.md")
+    assert not (tmp_path / "summary.md").exists()

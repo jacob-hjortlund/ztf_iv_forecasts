@@ -536,3 +536,67 @@ def test_a_class_that_mixes_luminosity_function_models_is_refused_before_anythin
     err = capsys.readouterr().err
     assert stopped.value.code == 2 and "IIn" in err and "lf_model" in err and "goldstein19" in err and "vincenzi21" in err
     assert not out.exists()
+
+
+# The guards of a magnification-bounded sample.
+
+BOUND = {"sampling": "mu_bounded", "mu_cap": 30.0, "mu_margin_mag": 1.5, "mu_floor": 3.0, "m_cut": -20.5,
+         "deepest_depth": {"g": 21.6326, "r": 21.4026, "i": 21.2726}}
+BASE = ["--seed", "1", "--slices", "cadence_only", "--n-realisations", "1"]
+
+
+def _bound_ia(reduced, **changes):
+    for path in reduced.glob("Ia_*.parquet"):
+        _record_reduction(path, **(BOUND | changes))
+
+
+def test_a_class_that_mixes_sampling_modes_is_refused(reduced, tmp_path, capsys):
+    _record_reduction(reduced / "Ia_seed2_reduced.parquet", **BOUND)          # Ia seed 1 records none: caustic
+    with pytest.raises(SystemExit) as stopped:
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "report"), *BASE])
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "Ia" in err and "sampling" in err and "mu_bounded" in err and "caustic" in err
+    assert not (tmp_path / "report").exists()
+
+
+def test_a_bounded_class_records_its_bound_and_passes_the_default_cuts(reduced, tmp_path):
+    _bound_ia(reduced)
+    out = tmp_path / "report"
+    main(["--reduced", str(reduced), "--out", str(out), *BASE])
+    meta = json.loads((out / "report_meta.json").read_text())
+    assert meta["run_settings"]["Ia"]["sampling"] == ["mu_bounded"] and meta["run_settings"]["IIn"]["sampling"] == ["caustic"]
+    assert meta["mu_bounds"] == {"Ia": {key: [value] for key, value in BOUND.items() if key != "sampling"}}
+    assert meta["mu_bound_checks"] == {"Ia": {"m_cut_recorded": -20.5, "cuts_m_cut": -20.5}}
+
+
+def test_a_bounded_class_refuses_a_fainter_absolute_magnitude_cut(reduced, tmp_path, monkeypatch, capsys):
+    from dataclasses import dataclass
+
+    from ztf_iv_forecasts.identify import Cuts
+
+    @dataclass(frozen=True)
+    class FainterCuts(Cuts):
+        m_cut: float = -20.0
+
+    _bound_ia(reduced)
+    monkeypatch.setattr("ztf_iv_forecasts.report.Cuts", FainterCuts)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "a"), *BASE])
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "Ia" in err and "m_cut" in err and "-20" in err
+    _bound_ia(reduced, m_cut=-19.5)                                     # a bound for a fainter cut allows it
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE])
+
+
+def test_a_brightening_shift_of_a_bounded_class_is_checked_against_the_margin_of_its_bound(reduced, tmp_path, caplog):
+    _bound_ia(reduced, mu_margin_mag=1.0)               # the reduction records no faint margin here
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "a"), *BASE, "--class-mag-shift", "Ia=-0.4"])
+    assert any("Ia" in r.getMessage() and "0.60 mag" in r.getMessage() and "bound" in r.getMessage()
+               for r in caplog.records if r.levelname == "WARNING")
+    meta = json.loads((tmp_path / "a" / "report_meta.json").read_text())
+    assert meta["mu_bound_checks"]["Ia"] == {"m_cut_recorded": -20.5, "cuts_m_cut": -20.5, "mag_shift": -0.4,
+                                             "mu_margin_mag": 1.0, "margin_remaining": pytest.approx(0.6)}
+    with pytest.raises(SystemExit):
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE, "--class-mag-shift", "Ia=-0.6"])
+    assert not (tmp_path / "b").exists()
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "c"), *BASE, "--class-mag-shift", "Ia=2.0"])  # fainter

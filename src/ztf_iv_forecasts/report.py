@@ -18,9 +18,13 @@ files' footers before it loads anything, then writes ``report_meta.json`` before
 with ``table_rows``, at the end. The record holds the arguments, the files read per class (name, seed,
 rows), the classes of ``conditions.SN_CLASSES`` without a file (``missing_classes``, also logged), the
 distinct ``reduce_commit`` and ``faint_margin`` of each class's files, the distinct run settings of
-each class's files (``run_settings``: the luminosity-function model ``lf_model``, where a file that
-records none counts as ``"vincenzi21"``; a class whose files mix two values is refused before anything
-is evaluated), this repository's commit and
+each class's files (``run_settings``: the luminosity-function model ``lf_model`` and the sampling of
+source positions ``sampling``, where a file that records none counts as ``"vincenzi21"`` and
+``"caustic"``; a class whose files mix two values is refused before anything is evaluated), for each
+magnification-bounded class the distinct settings of its bound (``mu_bounds``) and the checks of the
+cuts and the brightening shifts against it (``mu_bound_checks``, see ``_bound_errors``: a cut fainter
+than the bound's, or a shift that leaves less than ``MIN_FAINT_MARGIN_MAG`` of its margin, is refused),
+this repository's commit and
 whether its tracked files are modified, the cuts, the chunk size and numpy's version. Besides numpy,
 pandas and pyarrow, only the light modules are imported; they need astropy (``cosmology.py``, for the
 distance modulus) but not torch, caustics, lightcurvelynx or sncosmo, so the report runs without the
@@ -43,6 +47,7 @@ import pyarrow.parquet as pq
 
 from ztf_iv_forecasts.conditions import SN_CLASSES
 from ztf_iv_forecasts.identify import Cuts
+from ztf_iv_forecasts.magnification_bound import bound_settings
 from ztf_iv_forecasts.rates import (
     CHUNK_SIZE,
     DT_QUANTILES,
@@ -62,7 +67,11 @@ logger = logging.getLogger(__name__)
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _REDUCED_NAME = re.compile(r"(?P<sn_class>.+)_seed(?P<seed>\d+)_reduced\.parquet")
 _REDUCTION_KEYS = ("reduce_commit", "faint_margin")
-# The least faint margin a brightening --class-mag-shift may leave of the reduction's.
+# The settings of the bound that a magnification-bounded table records: mu_cap, mu_margin_mag, mu_floor,
+# m_cut and deepest_depth (see magnification_bound.bound_settings).
+_BOUND_KEYS = tuple(bound_settings())
+# The least faint margin a brightening --class-mag-shift may leave of the reduction's, and of the margin
+# of a magnification bound.
 MIN_FAINT_MARGIN_MAG = 0.5
 _LEAD_TIME_ARRAYS = ("dt_values", "dt_weights", "dt_groups")
 # The rates compared with the reference strategy's, and the columns of their ratios.
@@ -97,8 +106,9 @@ def _reduced_files(reduced_dir) -> dict[str, list[Path]]:
 def _file_records(files) -> dict[str, list[dict]]:
     """For each class of `files` (as ``_reduced_files`` gives them), each file's name, seed and number
     of rows, the ``reduce_commit`` and ``faint_margin`` of the reduction record in its schema metadata
-    (None where it has none), and the run settings it records (``reduced_io.run_settings``, with their
-    defaults where it records none). Only the parquet footers are read.
+    (None where it has none), the run settings it records (``reduced_io.run_settings``, with their
+    defaults where it records none) and, as ``mu_bound``, the settings of its magnification bound for a
+    magnification-bounded file (None for a key it lacks), or None. Only the parquet footers are read.
 
     Raises ValueError for a file whose number of rows differs from the number of simulated systems it
     records (``num_samples``): it does not hold every system of its run. A file without that record is
@@ -116,10 +126,13 @@ def _file_records(files) -> dict[str, list[dict]]:
                     f"{path} has {num_rows} rows but records num_samples = {num_samples}: "
                     "it does not hold every simulated system of its run"
                 )
+            settings = run_settings(recorded)
             records[sn_class].append({
                 "name": path.name, "seed": int(_REDUCED_NAME.fullmatch(path.name)["seed"]), "rows": num_rows,
                 "reduce_commit": recorded.get("reduce_commit"), "faint_margin": recorded.get("faint_margin"),
-                **run_settings(recorded),
+                **settings,
+                "mu_bound": ({key: recorded.get(key) for key in _BOUND_KEYS}
+                             if settings["sampling"] == "mu_bounded" else None),
             })
     return records
 
@@ -378,6 +391,64 @@ def _mixing_errors(settings) -> list[str]:
             for sn_class, keys in sorted(settings.items()) for key, values in keys.items() if len(values) > 1]
 
 
+def _distinct(values) -> list:
+    """The distinct values, in order, compared as JSON (so that dicts can be compared too)."""
+    return list({json.dumps(value, sort_keys=True): value for value in values}.values())
+
+
+def _mu_bounds(records) -> dict[str, dict[str, list]]:
+    """For each magnification-bounded class, the distinct values of each setting of the bound that its
+    files record (``_BOUND_KEYS``), in order of seed."""
+    bounds = {}
+    for sn_class, files in records.items():
+        bounded = [f["mu_bound"] for f in files if f["mu_bound"] is not None]
+        if bounded:
+            bounds[sn_class] = {key: _distinct(bound[key] for bound in bounded) for key in _BOUND_KEYS}
+    return bounds
+
+
+def _bound_errors(cuts, mag_shifts, bounds) -> tuple[list[str], dict[str, dict]]:
+    """Check the cuts and the brightening shifts against the bound of each magnification-bounded class.
+
+    A bounded sample holds only the source positions magnified enough for the system to pass the
+    bound's absolute-magnitude cut and deepest depths with its margin, so it is valid only for what it
+    was bounded for. A class is refused when ``cuts.m_cut`` is above (fainter than) the cut the bound
+    used (the brightest its files record): a fainter cut could identify systems the sampling left out.
+    A brightening shift is treated as the reduction's faint margin is (``_brightening_errors``): the
+    margin that remains, the smallest ``mu_margin_mag`` the files record plus the shift, is logged, and
+    below ``MIN_FAINT_MARGIN_MAG`` the class is refused. A bounded file without the record of its bound
+    cannot be checked and is refused too.
+
+    Returns the list of errors and, for the record, each bounded class's check: ``m_cut_recorded`` and
+    ``cuts_m_cut``, and for a brightening shift ``mag_shift``, ``mu_margin_mag`` and ``margin_remaining``.
+    """
+    errors, checks = [], {}
+    for sn_class, bound in sorted(bounds.items()):
+        m_cuts = [m for m in bound["m_cut"] if m is not None]
+        margins = [m for m in bound["mu_margin_mag"] if m is not None]
+        if len(m_cuts) < len(bound["m_cut"]) or len(margins) < len(bound["mu_margin_mag"]):
+            errors.append(f"the magnification-bounded files of {sn_class} do not all record the m_cut and "
+                          "mu_margin_mag of their bound, so the cuts cannot be checked against it")
+            continue
+        check = {"m_cut_recorded": min(m_cuts), "cuts_m_cut": cuts.m_cut}
+        if cuts.m_cut > min(m_cuts):
+            errors.append(f"the cuts' m_cut of {cuts.m_cut:g} is fainter than the m_cut of {min(m_cuts):g} that the "
+                          f"magnification-bounded sample of {sn_class} was drawn for: systems the bound left out "
+                          "could then be identified")
+        shift = mag_shifts.get(sn_class, 0.0)
+        if shift < 0:
+            remaining = min(margins) + shift
+            logger.warning("%s is made %.2f mag brighter: %.2f mag of the margin of %.2f mag of its magnification "
+                           "bound remains", sn_class, -shift, remaining, min(margins))
+            check |= {"mag_shift": shift, "mu_margin_mag": min(margins), "margin_remaining": remaining}
+            if remaining < MIN_FAINT_MARGIN_MAG:
+                errors.append(f"--class-mag-shift {sn_class}={shift:g} leaves {remaining:.2f} mag of the margin of "
+                              f"{min(margins):g} mag of its magnification bound, less than {MIN_FAINT_MARGIN_MAG} "
+                              "mag: systems the bound left out could then be identified")
+        checks[sn_class] = check
+    return errors, checks
+
+
 def _brightening_errors(mag_shifts, reductions) -> list[str]:
     """Check each brightening shift against the faint margin of its class's reduction.
 
@@ -442,7 +513,10 @@ def main(argv=None):
     records = _file_records(files)
     reductions = _reductions(records)
     settings = _run_settings(records)
-    errors = _mixing_errors(settings) + _brightening_errors(mag_shifts, reductions)
+    cuts = Cuts()
+    bounds = _mu_bounds(records)
+    bound_errors, bound_checks = _bound_errors(cuts, mag_shifts, bounds)
+    errors = _mixing_errors(settings) + _brightening_errors(mag_shifts, reductions) + bound_errors
     if errors:
         parser.error("; ".join(errors))
     missing_classes = [sn_class for sn_class in SN_CLASSES if sn_class not in files]
@@ -469,8 +543,10 @@ def main(argv=None):
                   for sn_class, class_files in records.items()},
         "reductions": reductions,
         "run_settings": settings,
+        "mu_bounds": bounds,
+        "mu_bound_checks": bound_checks,
         **_code_version(),
-        "cuts": asdict(Cuts()),
+        "cuts": asdict(cuts),
         "numpy_version": np.__version__,
     }
     _write_meta(args.out, meta)  # written before evaluating, so that an interrupted run leaves its record

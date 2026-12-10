@@ -19,6 +19,13 @@ this distribution is the pooled magnifications up to their ``1 - f`` quantile (s
 it, which replaces the pooled values there; and that a system's peak flux scales in proportion to its
 total magnification. ``marg_tail_share`` is the share of the marginalised rate that needs a
 magnification above that quantile, and so rests on the ``mu**-2`` law rather than on drawn systems.
+
+A magnification-bounded run (``sampling == "mu_bounded"`` in its tables' metadata) holds only source
+positions magnified enough for its supernova to be bright: there the rates of all lensed and kept
+systems, their effective sample sizes, the kept systems' redshift quantile, the comparison with the
+plain draw and the marginalised cross-check are not defined, and are written as not available; the
+bright rate, its effective sample size, the largest share and the convergence tables stay. The summary
+refuses tables that mix luminosity-function models or sampling modes within a class.
 """
 
 import argparse
@@ -154,14 +161,32 @@ def _rate(x) -> tuple[float, float]:
     return rate, se
 
 
-def summarise(df, survival=None) -> dict:
+# The statistics that a magnification-bounded sample cannot estimate, and the sentence that says why.
+# The sample holds no source positions below each system's minimum magnification, so the rates and
+# effective sample sizes of all lensed and of all kept systems (and the weighted distribution of the
+# kept systems' redshifts) miss the systems drawn there in an unbounded run, and its magnifications are
+# truncated at the bounds, so they cannot stand for the magnification distribution of all lenses.
+NOT_DEFINED_WHEN_BOUNDED = ("ess_all", "ess_kept", "bright_rate_marg", "bright_rate_marg_se", "ess_bright_marg",
+                            "marg_tail_share", "lensed_rate_per_1000deg2", "lensed_rate_se",
+                            "kept_rate_per_1000deg2", "z_source_q95_kept")
+BOUNDED_SENTENCE = (
+    "In a magnification-bounded run (sampling mu_bounded) the rates of all lensed and of all kept systems, "
+    "their effective sample sizes (ess_all, ess_kept), the redshift quantile of the kept systems, the "
+    "tilted-versus-plain comparison and the magnification-marginalised cross-check are not available (n/a): "
+    "the sample holds no source positions of low magnification, and its pooled magnifications are truncated "
+    "at the bounds."
+)
+
+
+def summarise(df, survival=None, *, bounded=False) -> dict:
     """The pilot statistics of one class's reduced rows.
 
     The marginalised entries (``bright_rate_marg``, ``bright_rate_marg_se``, ``ess_bright_marg``,
     ``marg_tail_share``) need the survival function of the pooled magnifications (see
     ``magnification_survival``); without one they are NaN. ``marg_tail_share`` is the share of the
     marginalised rate from systems whose needed magnification lies above the survival function's
-    ``mu_t`` (NaN if the marginalised rate is 0).
+    ``mu_t`` (NaN if the marginalised rate is 0). For the rows of a magnification-bounded run
+    (``bounded``) the entries of ``NOT_DEFINED_WHEN_BOUNDED`` are None: not available.
     """
     weight = df["weight"].to_numpy(dtype=float)
     kept = df["kept"].to_numpy(dtype=bool)
@@ -170,7 +195,7 @@ def summarise(df, survival=None) -> dict:
     n = len(df)
     bright_weight = np.where(bright, weight, 0.0)
     bright_rate, bright_rate_se = _rate(bright_weight)
-    if survival is None:
+    if survival is None or bounded:
         rate_marg, rate_marg_se, ess_marg, tail_share = np.nan, np.nan, np.nan, np.nan
     else:
         mu_needed = _needed_magnification(df)
@@ -179,7 +204,7 @@ def summarise(df, survival=None) -> dict:
         ess_marg = effective_sample_size(marginalised_weight)
         total = marginalised_weight.sum()
         tail_share = float(marginalised_weight[mu_needed > survival.mu_t].sum() / total) if total > 0 else np.nan
-    return {
+    stats = {
         "n": n,
         "n_failed": int(failed.sum()),
         "failed_share": failed_share(failed, df["weight_sis"].to_numpy(dtype=float)),
@@ -201,6 +226,9 @@ def summarise(df, survival=None) -> dict:
         "z_source_q95_kept": _weighted_quantile(df["z_source"].to_numpy(dtype=float)[kept], weight[kept], 0.95),
         "n_truncated": int(df["window_truncated"].sum()),
     }
+    if bounded:
+        stats |= dict.fromkeys(NOT_DEFINED_WHEN_BOUNDED)
+    return stats
 
 
 _COLUMNS = ["n", "n_failed", "failed_share", "kept_fraction", "ess_all", "ess_kept", "n_bright", "ess_bright",
@@ -212,22 +240,25 @@ _CONVERGENCE_COLUMNS = ["seeds", "n", "n_bright", "ess_bright", "bright_rate_per
                         "top_share_bright", "bright_rate_marg", "bright_rate_marg_se", "marg_tail_share"]
 
 
-def convergence(df, survival) -> pd.DataFrame:
+def convergence(df, survival, *, bounded=False) -> pd.DataFrame:
     """The bright and marginalised rates of one class's rows for its first 1, 2, 4, 8, ... seeds, in
     increasing order of seed, and for all of them: one row per number of seeds, ``seeds``.
 
-    ``survival`` is passed to ``summarise`` for every row.
+    ``survival`` and ``bounded`` are passed to ``summarise`` for every row.
     """
     seeds = np.sort(df["seed"].unique())
     counts = [2**j for j in range(len(seeds).bit_length()) if 2**j < len(seeds)] + [len(seeds)]
     rows = []
     for k in counts:
-        s = summarise(df[df["seed"].isin(seeds[:k])], survival)
+        s = summarise(df[df["seed"].isin(seeds[:k])], survival, bounded=bounded)
         rows.append({"seeds": k, **{c: s[c] for c in _CONVERGENCE_COLUMNS[1:]}})
     return pd.DataFrame(rows, columns=_CONVERGENCE_COLUMNS)
 
 
 def _cell(value) -> str:
+    """A table cell: an integer as it is, a number to four significant digits, None as not available."""
+    if value is None:
+        return "n/a"
     return str(value) if isinstance(value, (int, np.integer)) else f"{value:.4g}"
 
 
@@ -263,13 +294,38 @@ def run_settings_by_class(paths) -> dict[str, dict[str, list]]:
     return by_class
 
 
+def _comparison(tilted, plain) -> list[str]:
+    """The lines comparing the lensed rate of the tilted draw with that of the plain draw, from their
+    ``summarise`` statistics."""
+    difference = tilted["lensed_rate_per_1000deg2"] - plain["lensed_rate_per_1000deg2"]
+    combined_se = float(np.hypot(tilted["lensed_rate_se"], plain["lensed_rate_se"]))
+    if combined_se > 0:
+        significance = f"{abs(difference) / combined_se:.2f} combined standard errors"
+    else:
+        significance = f"the combined standard error is {combined_se:.4g}"
+    return [
+        "",
+        f"Tilted versus plain draw, {COMPARISON_CLASS} lensed rate per 1000 deg2:",
+        "",
+        "| draw | lensed_rate_per_1000deg2 | lensed_rate_se | ess_all |",
+        "| --- | --- | --- | --- |",
+        f"| tilted | {tilted['lensed_rate_per_1000deg2']:.4g} | {tilted['lensed_rate_se']:.4g} | {tilted['ess_all']:.4g} |",
+        f"| plain | {plain['lensed_rate_per_1000deg2']:.4g} | {plain['lensed_rate_se']:.4g} | {plain['ess_all']:.4g} |",
+        "",
+        f"Difference: {difference:.4g} ({significance})",
+    ]
+
+
 def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
     """Write a Markdown table with one row per class, a table of the run settings of each class (see
     ``run_settings_by_class``), the tilted-versus-plain SN Ia comparison if ``plain_paths`` is given,
     the failure gate line, a convergence table per class and how to read them.
 
-    The marginalised rates use the magnifications of every class in ``reduced_paths`` (not those of
-    ``plain_paths``).
+    The marginalised rates use the magnifications of every class in ``reduced_paths`` drawn in caustic
+    mode (not those of ``plain_paths``, nor those of a magnification-bounded class, which are truncated).
+    For a magnification-bounded class the statistics of ``NOT_DEFINED_WHEN_BOUNDED`` are written as not
+    available, and so is the comparison with the plain draw if either side is bounded, with
+    ``BOUNDED_SENTENCE`` saying why.
 
     Raises
     ------
@@ -287,8 +343,10 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
     if not classes:
         raise ValueError(f"the reduced tables hold no rows of a known class {SN_CLASSES}")
     by_class = {c: df[df["sn_class"] == c] for c in classes}
-    survival = magnification_survival(_magnification_pool(df[df["sn_class"].isin(classes)]))
-    stats = {c: summarise(by_class[c], survival) for c in classes}
+    bounded = {c: settings[c]["sampling"][0] == "mu_bounded" for c in classes}
+    survival = magnification_survival(_magnification_pool(df[df["sn_class"].isin([c for c in classes
+                                                                                  if not bounded[c]])]))
+    stats = {c: summarise(by_class[c], survival, bounded=bounded[c]) for c in classes}
     lines = _table(["class", *_COLUMNS], [[c, *(_cell(stats[c][k]) for k in _COLUMNS)] for c in classes])
     lines += [
         "",
@@ -296,6 +354,7 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
         f"the deepest stacked depth and at peak_mag - distmod(z_lens) < {M_CUT}: an upper bound on what "
         "the deepest strategy could identify, since it ignores the requirements on detections, filters "
         "and span. Choose the production size from ess_bright.",
+        *(["", BOUNDED_SENTENCE] if any(bounded.values()) else []),
         "",
         "Run settings of each class, as its reduced tables record them (a table that records none counts as "
         + ", ".join(f"{key} {default}" for key, default in RUN_SETTING_DEFAULTS.items()) + "):",
@@ -306,29 +365,20 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
     if plain_paths is not None:
         if COMPARISON_CLASS not in stats:
             raise ValueError(f"no {COMPARISON_CLASS} rows in the tilted tables to compare with the plain draw")
+        plain_settings = run_settings_by_class(plain_paths)
         plain_df = load_reduced(plain_paths)
         plain_df = plain_df[plain_df["sn_class"] == COMPARISON_CLASS]
         if plain_df.empty:
             raise ValueError(f"no {COMPARISON_CLASS} rows in the plain-draw tables")
-        plain = summarise(plain_df)
-        tilted = stats[COMPARISON_CLASS]
-        difference = tilted["lensed_rate_per_1000deg2"] - plain["lensed_rate_per_1000deg2"]
-        combined_se = float(np.hypot(tilted["lensed_rate_se"], plain["lensed_rate_se"]))
-        if combined_se > 0:
-            significance = f"{abs(difference) / combined_se:.2f} combined standard errors"
+        if bounded[COMPARISON_CLASS] or plain_settings[COMPARISON_CLASS]["sampling"][0] == "mu_bounded":
+            lines += [
+                "",
+                f"Tilted versus plain draw, {COMPARISON_CLASS} lensed rate per 1000 deg2: not available, since "
+                "the tilted or the plain tables are magnification-bounded, which leaves the rate of all lensed "
+                "systems undefined.",
+            ]
         else:
-            significance = f"the combined standard error is {combined_se:.4g}"
-        lines += [
-            "",
-            f"Tilted versus plain draw, {COMPARISON_CLASS} lensed rate per 1000 deg2:",
-            "",
-            "| draw | lensed_rate_per_1000deg2 | lensed_rate_se | ess_all |",
-            "| --- | --- | --- | --- |",
-            f"| tilted | {tilted['lensed_rate_per_1000deg2']:.4g} | {tilted['lensed_rate_se']:.4g} | {tilted['ess_all']:.4g} |",
-            f"| plain | {plain['lensed_rate_per_1000deg2']:.4g} | {plain['lensed_rate_se']:.4g} | {plain['ess_all']:.4g} |",
-            "",
-            f"Difference: {difference:.4g} ({significance})",
-        ]
+            lines += _comparison(stats[COMPARISON_CLASS], summarise(plain_df))
     passed = all(s["failed_share"] <= FAILURE_GATE for s in stats.values())
     lines += [
         "",
@@ -340,7 +390,7 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
         "and of all of them.",
     ]
     for c in classes:
-        table = convergence(by_class[c], survival)
+        table = convergence(by_class[c], survival, bounded=bounded[c])
         lines += ["", f"### {c}", ""]
         lines += _table(_CONVERGENCE_COLUMNS, [[_cell(v) for v in row] for row in table.itertuples(index=False)])
     lines += [
