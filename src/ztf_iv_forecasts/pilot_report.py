@@ -8,12 +8,17 @@ systems that, in at least one filter, peak brighter than the deepest stacked dep
 an upper bound on what the deepest strategy could identify: it ignores the requirements on
 detections, filters and span. Choose the size of the production run from ``ess_bright``.
 
-The identifiable systems are dominated by rare, highly magnified ones, so their direct rate
+The bright systems are dominated by rare, highly magnified ones, so their direct rate
 (``bright_rate_per_1000deg2``) converges slowly. ``top_share_bright`` and the per-class convergence
 tables (the same quantities for the first 1, 2, 4, ... seeds) show how far it has come. The
 marginalised rate (``bright_rate_marg``) is a second estimate: each system's probability of being
 bright when its total magnification is drawn from the magnifications of all simulated lens systems,
-pooled over the classes, with a ``mu**-2`` tail beyond the pool.
+pooled over the classes. It assumes that every lens has the same magnification distribution; that
+this distribution is the pooled magnifications up to their ``1 - f`` quantile (see
+``magnification_survival``; the 99.5% quantile for a pool of 2000 or more) and a ``mu**-2`` law above
+it, which replaces the pooled values there; and that a system's peak flux scales in proportion to its
+total magnification. ``marg_tail_share`` is the share of the marginalised rate that needs a
+magnification above that quantile, and so rests on the ``mu**-2`` law rather than on drawn systems.
 """
 
 import argparse
@@ -69,13 +74,19 @@ def magnification_survival(mu_pool):
     With ``n`` values in the pool, a tail fraction ``f = min(0.5, max(0.005, 10 / n))`` and ``mu_t``
     the ``1 - f`` quantile of the pool, ``S(mu)`` is the share of the pool above ``mu`` for
     ``mu <= mu_t`` and ``f * (mu_t / mu)**2`` beyond (the ``mu**-2`` tail of point-source magnification
-    near a fold caustic, attached where the pool runs out). ``S`` of a non-finite argument is 0, and
-    so is ``S`` of anything if the pool is empty. The returned function takes a scalar or an array.
+    near a fold caustic, which replaces the pooled values above ``mu_t``). ``S`` of a non-finite
+    argument is 0, and so is ``S`` of anything if the pool is empty. The returned function takes a
+    scalar or an array, and its attribute ``mu_t`` is the magnification it switches to the tail at
+    (NaN for an empty pool).
     """
     pool = np.sort(np.asarray(mu_pool, dtype=float))
     n = len(pool)
     if n == 0:
-        return lambda mu: np.zeros_like(np.asarray(mu, dtype=float))[()]
+        def nowhere(mu):
+            return np.zeros_like(np.asarray(mu, dtype=float))[()]
+
+        nowhere.mu_t = np.nan
+        return nowhere
     tail = min(0.5, max(0.005, 10 / n))
     mu_t = float(np.quantile(pool, 1 - tail))
 
@@ -87,7 +98,33 @@ def magnification_survival(mu_pool):
         beyond = tail * (mu_t / np.maximum(mu, mu_t)) ** 2
         return np.where(finite, np.where(mu <= mu_t, above, beyond), 0.0)[()]
 
+    survival.mu_t = mu_t
     return survival
+
+
+def _needed_magnification(df) -> np.ndarray:
+    """Per row, the smallest total magnification at which the system would be bright, ``mu0`` (see
+    ``marginalised_bright_probability``); NaN for a row without images, a finite positive ``mu_total``
+    or a finite peak."""
+    peak = df[[f"peak_mag_{f}" for f in FILTERS]].to_numpy(dtype=float)
+    mu = df["mu_total"].to_numpy(dtype=float)
+    finite_peak = np.isfinite(peak)
+    usable = (df["num_images"].to_numpy() > 0) & np.isfinite(mu) & (mu > 0) & finite_peak.any(axis=1)
+    needed = np.full(len(df), np.nan)
+    if usable.any():
+        lens_distmod = distmod(df["z_lens"].to_numpy(dtype=float)[usable])[:, np.newaxis]
+        limit = np.minimum(_DEEPEST_DEPTH, M_CUT + lens_distmod)
+        unlensed = np.where(finite_peak[usable], peak[usable], np.inf) + 2.5 * np.log10(mu[usable])[:, np.newaxis]
+        needed[usable] = 10.0 ** (0.4 * (unlensed - limit).min(axis=1))
+    return needed
+
+
+def _probability(mu_needed, survival) -> np.ndarray:
+    """``survival(mu_needed)``, and 0 where ``mu_needed`` is NaN."""
+    usable = ~np.isnan(mu_needed)
+    probability = np.zeros(len(mu_needed))
+    probability[usable] = survival(mu_needed[usable])
+    return probability
 
 
 def marginalised_bright_probability(df, survival) -> np.ndarray:
@@ -100,19 +137,7 @@ def marginalised_bright_probability(df, survival) -> np.ndarray:
     ``lim_f = min(deepest depth_f, M_CUT + distmod(z_lens))``; the probability is ``survival`` of the
     smallest ``mu0_f`` over the filters with a finite peak. Every other row has probability 0.
     """
-    peak = df[[f"peak_mag_{f}" for f in FILTERS]].to_numpy(dtype=float)
-    mu = df["mu_total"].to_numpy(dtype=float)
-    finite_peak = np.isfinite(peak)
-    usable = (df["num_images"].to_numpy() > 0) & np.isfinite(mu) & (mu > 0) & finite_peak.any(axis=1)
-    probability = np.zeros(len(df))
-    if not usable.any():
-        return probability
-    lens_distmod = distmod(df["z_lens"].to_numpy(dtype=float)[usable])[:, np.newaxis]
-    limit = np.minimum(_DEEPEST_DEPTH, M_CUT + lens_distmod)
-    unlensed = np.where(finite_peak[usable], peak[usable], np.inf) + 2.5 * np.log10(mu[usable])[:, np.newaxis]
-    mu_needed = 10.0 ** (0.4 * (unlensed - limit).min(axis=1))
-    probability[usable] = survival(mu_needed)
-    return probability
+    return _probability(_needed_magnification(df), survival)
 
 
 def _rate(x) -> tuple[float, float]:
@@ -127,9 +152,11 @@ def _rate(x) -> tuple[float, float]:
 def summarise(df, survival=None) -> dict:
     """The pilot statistics of one class's reduced rows.
 
-    The marginalised entries (``bright_rate_marg``, ``bright_rate_marg_se``, ``ess_bright_marg``) need
-    the survival function of the pooled magnifications (see ``magnification_survival``); without one
-    they are NaN.
+    The marginalised entries (``bright_rate_marg``, ``bright_rate_marg_se``, ``ess_bright_marg``,
+    ``marg_tail_share``) need the survival function of the pooled magnifications (see
+    ``magnification_survival``); without one they are NaN. ``marg_tail_share`` is the share of the
+    marginalised rate from systems whose needed magnification lies above the survival function's
+    ``mu_t`` (NaN if the marginalised rate is 0).
     """
     weight = df["weight"].to_numpy(dtype=float)
     kept = df["kept"].to_numpy(dtype=bool)
@@ -139,11 +166,14 @@ def summarise(df, survival=None) -> dict:
     bright_weight = np.where(bright, weight, 0.0)
     bright_rate, bright_rate_se = _rate(bright_weight)
     if survival is None:
-        rate_marg, rate_marg_se, ess_marg = np.nan, np.nan, np.nan
+        rate_marg, rate_marg_se, ess_marg, tail_share = np.nan, np.nan, np.nan, np.nan
     else:
-        marginalised_weight = weight * marginalised_bright_probability(df, survival)
+        mu_needed = _needed_magnification(df)
+        marginalised_weight = weight * _probability(mu_needed, survival)
         rate_marg, rate_marg_se = _rate(marginalised_weight)
         ess_marg = effective_sample_size(marginalised_weight)
+        total = marginalised_weight.sum()
+        tail_share = float(marginalised_weight[mu_needed > survival.mu_t].sum() / total) if total > 0 else np.nan
     return {
         "n": n,
         "n_failed": int(failed.sum()),
@@ -159,6 +189,7 @@ def summarise(df, survival=None) -> dict:
         "bright_rate_marg": rate_marg,
         "bright_rate_marg_se": rate_marg_se,
         "ess_bright_marg": ess_marg,
+        "marg_tail_share": tail_share,
         "lensed_rate_per_1000deg2": float(SR_PER_1000_DEG2 * weight.mean()),
         "lensed_rate_se": float(SR_PER_1000_DEG2 * weight.std(ddof=1) / np.sqrt(n)) if n > 1 else np.nan,
         "kept_rate_per_1000deg2": float(SR_PER_1000_DEG2 * np.where(kept, weight, 0.0).mean()),
@@ -169,11 +200,11 @@ def summarise(df, survival=None) -> dict:
 
 _COLUMNS = ["n", "n_failed", "failed_share", "kept_fraction", "ess_all", "ess_kept", "n_bright", "ess_bright",
             "top_share_bright", "bright_rate_per_1000deg2", "bright_rate_se", "bright_rate_marg",
-            "bright_rate_marg_se", "ess_bright_marg", "lensed_rate_per_1000deg2", "lensed_rate_se",
-            "kept_rate_per_1000deg2", "z_source_q95_kept", "n_truncated"]
+            "bright_rate_marg_se", "ess_bright_marg", "marg_tail_share", "lensed_rate_per_1000deg2",
+            "lensed_rate_se", "kept_rate_per_1000deg2", "z_source_q95_kept", "n_truncated"]
 
 _CONVERGENCE_COLUMNS = ["seeds", "n", "n_bright", "ess_bright", "bright_rate_per_1000deg2", "bright_rate_se",
-                        "top_share_bright", "bright_rate_marg", "bright_rate_marg_se"]
+                        "top_share_bright", "bright_rate_marg", "bright_rate_marg_se", "marg_tail_share"]
 
 
 def convergence(df, survival) -> pd.DataFrame:
@@ -277,17 +308,25 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
         "",
         "## How to read this",
         "",
-        "The direct rate of identifiable systems, bright_rate_per_1000deg2, is the weight of the bright "
-        "systems that happened to be drawn. When one system carries a large share of it (top_share_bright "
-        "above about 0.2), or the rate moves by more than its error (bright_rate_se) from one row of a "
-        "convergence table to the next, the direct rate and its error are not yet reliable. The "
-        "marginalised rate, bright_rate_marg, replaces each system's own magnification by the "
-        "magnification distribution of all simulated lens systems, which removes most of that noise. It is "
-        "an approximation: it assumes one magnification distribution for every lens, attaches a mu^-2 tail "
-        "beyond the pooled sample, and takes the summed peak of the images as the total magnification "
-        "times one image's peak. A direct rate well below the marginalised one means that the rare events "
-        "that carry the rate have not been drawn yet. A direct rate well above the marginalised one, together "
-        "with a large top_share_bright, means that a single drawn system is inflating the direct estimate.",
+        "The direct rate of bright systems, bright_rate_per_1000deg2 (the upper bound on the identifiable "
+        "ones defined above), is the summed weight of the bright systems that happened to be drawn, divided "
+        "by the number of simulated systems and scaled to 1000 deg2. When one system carries a large share "
+        "of it (top_share_bright above about 0.2), or the rate moves by several times its error "
+        "(bright_rate_se) from one row of a convergence table to the next, the direct rate and its error "
+        "are not yet reliable. The marginalised rate, bright_rate_marg, replaces each system's own "
+        "magnification by the magnification distribution of all simulated lens systems, which removes most "
+        "of that noise. It rests on three assumptions: every lens has the same magnification distribution; "
+        "that distribution is the pooled magnifications up to their (1 - f) quantile, with "
+        "f = min(0.5, max(0.005, 10 / n)) for n pooled values (the 99.5% quantile for a pool of 2000 or "
+        "more), and a mu^-2 law above it, so whatever part of the marginalised rate needs higher "
+        "magnifications rests on that law and not on drawn systems (marg_tail_share is that part's share "
+        "of the marginalised rate); and a system's peak flux scales in proportion to its total "
+        "magnification. The quoted error of the marginalised rate, bright_rate_marg_se, treats the pooled "
+        "magnification distribution, tail law included, as exact, so it understates the uncertainty of "
+        "that estimate. A direct rate well below the marginalised one most likely means that the rare "
+        "events that carry the rate have not been drawn yet. A direct rate well above the marginalised "
+        "one, together with a large top_share_bright, most likely means that a single drawn system is "
+        "inflating the direct estimate.",
         "",
     ]
     Path(out_path).write_text("\n".join(lines))

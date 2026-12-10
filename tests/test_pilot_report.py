@@ -18,7 +18,9 @@ from ztf_iv_forecasts.pilot_report import (
 )
 
 _CONVERGENCE_COLUMNS = ["seeds", "n", "n_bright", "ess_bright", "bright_rate_per_1000deg2", "bright_rate_se",
-                        "top_share_bright", "bright_rate_marg", "bright_rate_marg_se"]
+                        "top_share_bright", "bright_rate_marg", "bright_rate_marg_se", "marg_tail_share"]
+# The deepest stacked depth in each filter.
+_DEPTH = {f: DEPTH_5SIGMA[f] + 1.25 * np.log10(MAX_EXPOSURES) for f in "gri"}
 
 
 def _frame():
@@ -42,8 +44,17 @@ def _ten_rows():
 
 
 def _half(mu):
-    """A survival function that is 0.5 everywhere."""
+    """A survival function that is 0.5 everywhere and never switches to its tail."""
     return np.full(np.shape(mu), 0.5)
+
+
+_half.mu_t = np.inf
+
+
+def _peak(limit, mu_needed, mu_total):
+    """The lensed peak of a system of total magnification ``mu_total`` that needs ``mu_needed`` to reach
+    ``limit``."""
+    return limit + 2.5 * np.log10(mu_needed) - 2.5 * np.log10(mu_total)
 
 
 def test_effective_sample_size():
@@ -124,6 +135,7 @@ def test_the_magnification_survival_is_the_pool_then_a_mu_minus_two_tail():
     pool = np.arange(1.0, 1001.0)                         # tail fraction 10 / 1000 = 0.01
     survival = magnification_survival(pool)
     mu_t = np.quantile(pool, 0.99)
+    assert survival.mu_t == pytest.approx(mu_t)          # the magnification it switches to the tail at
     assert survival(500.0) == pytest.approx(0.5)
     assert survival(mu_t) == pytest.approx(np.count_nonzero(pool > mu_t) / 1000.0)
     assert survival(2 * mu_t) == pytest.approx(0.01 / 4)
@@ -147,25 +159,19 @@ def test_the_survival_of_a_non_finite_magnification_or_of_an_empty_pool_is_zero(
 
 def test_the_marginalised_probability_is_the_survival_of_the_smallest_needed_magnification():
     survival = magnification_survival(np.arange(1.0, 1001.0))    # S(50.5) = 0.95, S(100.5) = 0.9, S(200.5) = 0.8
-    depth = {f: DEPTH_5SIGMA[f] + 1.25 * np.log10(MAX_EXPOSURES) for f in "gri"}
     far, near = 0.6, 0.2
-    assert M_CUT + distmod(far) > max(depth.values())     # a far lens: the limit is the depth
-    assert M_CUT + distmod(near) < min(depth.values())    # a near lens: the limit is the absolute-magnitude cut
+    assert M_CUT + distmod(far) > max(_DEPTH.values())    # a far lens: the limit is the depth
+    assert M_CUT + distmod(near) < min(_DEPTH.values())   # a near lens: the limit is the absolute-magnitude cut
     cut = float(M_CUT + distmod(near))
-
-    def peak(limit, mu_needed, mu_total):
-        """The lensed peak of a system that needs ``mu_needed`` to reach ``limit``."""
-        return limit + 2.5 * np.log10(mu_needed) - 2.5 * np.log10(mu_total)
-
     frame = pd.DataFrame({
         # 0 is brighter than the depth unlensed; 1 failed; 2 has no finite peak; 3 needs less in r than in g;
         # 4 is near and needs 100.5 to reach the cut in i (but less than 40 to reach the i depth).
         "num_images": [2, 0, 2, 4, 2],
         "mu_total": [10.0, 0.0, 5.0, 4.0, 3.0],
         "z_lens": [far, far, far, far, near],
-        "peak_mag_g": [peak(depth["g"], 0.5, 10.0), 18.0, np.inf, peak(depth["g"], 200.5, 4.0), np.inf],
-        "peak_mag_r": [np.inf, 18.0, np.inf, peak(depth["r"], 50.5, 4.0), np.inf],
-        "peak_mag_i": [np.inf, np.inf, np.inf, np.inf, peak(cut, 100.5, 3.0)],
+        "peak_mag_g": [_peak(_DEPTH["g"], 0.5, 10.0), 18.0, np.inf, _peak(_DEPTH["g"], 200.5, 4.0), np.inf],
+        "peak_mag_r": [np.inf, 18.0, np.inf, _peak(_DEPTH["r"], 50.5, 4.0), np.inf],
+        "peak_mag_i": [np.inf, np.inf, np.inf, np.inf, _peak(cut, 100.5, 3.0)],
     })
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -176,9 +182,9 @@ def test_the_marginalised_probability_is_the_survival_of_the_smallest_needed_mag
 def test_the_bright_rate_its_error_and_the_top_share():
     s = summarise(_ten_rows())
     keys = list(s)
-    after = keys[keys.index("ess_bright") + 1:keys.index("ess_bright") + 7]
+    after = keys[keys.index("ess_bright") + 1:keys.index("ess_bright") + 8]
     assert after == ["top_share_bright", "bright_rate_per_1000deg2", "bright_rate_se", "bright_rate_marg",
-                     "bright_rate_marg_se", "ess_bright_marg"]
+                     "bright_rate_marg_se", "ess_bright_marg", "marg_tail_share"]
     assert s["n"] == 10 and s["n_bright"] == 2
     assert s["bright_rate_per_1000deg2"] == pytest.approx(SR_PER_1000_DEG2 * 4.0 / 10.0)
     assert s["bright_rate_se"] == pytest.approx(SR_PER_1000_DEG2 * np.sqrt((10.0 - 16.0 / 10.0) / 9.0 / 10.0))
@@ -190,14 +196,30 @@ def test_the_bright_rate_its_error_and_the_top_share():
 
 
 def test_the_marginalised_rate_needs_a_survival_function():
-    marginalised = ("bright_rate_marg", "bright_rate_marg_se", "ess_bright_marg")
+    marginalised = ("bright_rate_marg", "bright_rate_marg_se", "ess_bright_marg", "marg_tail_share")
     assert all(np.isnan(summarise(_ten_rows())[k]) for k in marginalised)
     s = summarise(_ten_rows(), survival=_half)
     # p = 0.5 for every system with images and a finite peak, kept or not: y = 1.5, 0.5 and four times 1.0.
     assert s["bright_rate_marg"] == pytest.approx(SR_PER_1000_DEG2 * 6.0 / 10.0)
     assert s["bright_rate_marg_se"] == pytest.approx(SR_PER_1000_DEG2 * np.sqrt((6.5 - 36.0 / 10.0) / 9.0 / 10.0))
     assert s["ess_bright_marg"] == pytest.approx(36.0 / 6.5)
-    assert summarise(_ten_rows(), survival=lambda mu: np.zeros(np.shape(mu)))["ess_bright_marg"] == 0.0
+    nothing = summarise(_ten_rows(), survival=magnification_survival(np.array([])))   # a marginalised rate of 0
+    assert nothing["ess_bright_marg"] == 0.0 and np.isnan(nothing["marg_tail_share"])
+
+
+def test_the_tail_share_is_the_part_of_the_marginalised_rate_that_needs_more_than_the_switching_point():
+    survival = magnification_survival(np.arange(1.0, 1001.0))
+    mu_t = survival.mu_t                                  # 990.01; S(50.5) = 0.95 and S(2 mu_t) = 0.01 / 4
+    # Two far systems (the limit is the g depth): one needs 50.5, one needs 2 mu_t; y = 1 * 0.95 and 1140 * 0.0025.
+    frame = _frame().iloc[[0, 0]].assign(
+        weight=[1.0, 1140.0], z_lens=0.6, mu_total=4.0, peak_mag_r=np.inf,
+        peak_mag_g=[_peak(_DEPTH["g"], 50.5, 4.0), _peak(_DEPTH["g"], 2 * mu_t, 4.0)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        s = summarise(frame, survival)
+    assert s["bright_rate_marg"] == pytest.approx(SR_PER_1000_DEG2 * 3.8 / 2.0)
+    assert s["marg_tail_share"] == pytest.approx(2.85 / 3.8)
+    assert summarise(frame.iloc[[0]], survival)["marg_tail_share"] == 0.0
 
 
 def test_the_convergence_table_doubles_the_seeds_and_ends_with_all_of_them():
@@ -223,12 +245,20 @@ def test_the_written_summary_ends_with_the_convergence_of_the_identifiable_rate(
     write_summary(paths, out)
     text = out.read_text()
     assert ("| ess_bright | top_share_bright | bright_rate_per_1000deg2 | bright_rate_se | bright_rate_marg "
-            "| bright_rate_marg_se | ess_bright_marg | lensed_rate_per_1000deg2 |") in text
+            "| bright_rate_marg_se | ess_bright_marg | marg_tail_share | lensed_rate_per_1000deg2 |") in text
     heading = text.index("## Convergence of the identifiable rate")
     assert text.index("Failure gate: FAIL") < heading < text.index("### Ia") < text.index("### II")
     assert text.count("| " + " | ".join(_CONVERGENCE_COLUMNS) + " |") == 2
     assert text.index("### II") < text.index("How to read this") and "have not been drawn yet" in text
-    assert "a single drawn system is inflating the direct estimate" in text.split("How to read this")[1]
+    reading = text.split("How to read this")[1]
+    assert "a single drawn system is inflating the direct estimate" in reading
+    # What the marginalised rate rests on, said truthfully (not "beyond the pooled sample", not "one image's peak").
+    assert "rests on that law and not on drawn systems" in reading and "marg_tail_share" in reading
+    assert "peak flux scales in proportion to its total magnification" in reading
+    assert "beyond the pooled sample" not in text and "one image's peak" not in text
+    assert "the upper bound on the identifiable ones defined above" in reading
+    assert "divided by the number of simulated systems" in reading and "by several times its error" in reading
+    assert "so it understates the uncertainty of that estimate" in reading and "most likely means" in reading
     cells = [c.strip() for line in text.splitlines() if line.startswith("|") for c in line.split("|")]
     assert "nan" not in cells                              # the survival function was passed
     # The pool holds the magnifications of both classes, not only of the class summarised.
