@@ -7,12 +7,20 @@ systems that, in at least one filter, peak brighter than the deepest stacked dep
 (``DEPTH_5SIGMA + 1.25 log10(MAX_EXPOSURES)``) and at ``peak_mag - distmod(z_lens) < M_CUT``. This is
 an upper bound on what the deepest strategy could identify: it ignores the requirements on
 detections, filters and span. Choose the size of the production run from ``ess_bright``.
+
+The identifiable systems are dominated by rare, highly magnified ones, so their direct rate
+(``bright_rate_per_1000deg2``) converges slowly. ``top_share_bright`` and the per-class convergence
+tables (the same quantities for the first 1, 2, 4, ... seeds) show how far it has come. The
+marginalised rate (``bright_rate_marg``) is a second estimate: each system's probability of being
+bright when its total magnification is drawn from the magnifications of all simulated lens systems,
+pooled over the classes, with a ``mu**-2`` tail beyond the pool.
 """
 
 import argparse
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from ztf_iv_forecasts.conditions import DEPTH_5SIGMA, FILTERS, MAX_EXPOSURES, SN_CLASSES, SR_PER_1000_DEG2
 from ztf_iv_forecasts.cosmology import distmod
@@ -49,13 +57,93 @@ def _bright(df) -> np.ndarray:
     return np.any((peak < _DEEPEST_DEPTH) & (peak - lens_distmod < M_CUT), axis=1)
 
 
-def summarise(df) -> dict:
-    """The pilot statistics of one class's reduced rows."""
+def _magnification_pool(df) -> np.ndarray:
+    """The ``mu_total`` of the rows with images and a finite, positive total magnification."""
+    mu = df["mu_total"].to_numpy(dtype=float)
+    return mu[(df["num_images"].to_numpy() > 0) & np.isfinite(mu) & (mu > 0)]
+
+
+def magnification_survival(mu_pool):
+    """The survival function ``S(mu)`` of the pooled total magnifications ``mu_pool``.
+
+    With ``n`` values in the pool, a tail fraction ``f = min(0.5, max(0.005, 10 / n))`` and ``mu_t``
+    the ``1 - f`` quantile of the pool, ``S(mu)`` is the share of the pool above ``mu`` for
+    ``mu <= mu_t`` and ``f * (mu_t / mu)**2`` beyond (the ``mu**-2`` tail of point-source magnification
+    near a fold caustic, attached where the pool runs out). ``S`` of a non-finite argument is 0, and
+    so is ``S`` of anything if the pool is empty. The returned function takes a scalar or an array.
+    """
+    pool = np.sort(np.asarray(mu_pool, dtype=float))
+    n = len(pool)
+    if n == 0:
+        return lambda mu: np.zeros_like(np.asarray(mu, dtype=float))[()]
+    tail = min(0.5, max(0.005, 10 / n))
+    mu_t = float(np.quantile(pool, 1 - tail))
+
+    def survival(mu):
+        mu = np.asarray(mu, dtype=float)
+        finite = np.isfinite(mu)
+        mu = np.where(finite, mu, mu_t)              # a placeholder, so no warning is raised below
+        above = (n - np.searchsorted(pool, mu, side="right")) / n
+        beyond = tail * (mu_t / np.maximum(mu, mu_t)) ** 2
+        return np.where(finite, np.where(mu <= mu_t, above, beyond), 0.0)[()]
+
+    return survival
+
+
+def marginalised_bright_probability(df, survival) -> np.ndarray:
+    """Per row, the probability that the system would be bright (see ``_bright``) if its total
+    magnification were drawn from the distribution whose survival function is ``survival``.
+
+    For a row with images, a finite positive ``mu_total`` and a finite peak in some filter, the
+    magnification it would need in filter ``f`` is ``mu0_f = 10**(0.4 * (m_unl_f - lim_f))``, with the
+    unlensed peak ``m_unl_f = peak_mag_f + 2.5 log10(mu_total)`` and the limit
+    ``lim_f = min(deepest depth_f, M_CUT + distmod(z_lens))``; the probability is ``survival`` of the
+    smallest ``mu0_f`` over the filters with a finite peak. Every other row has probability 0.
+    """
+    peak = df[[f"peak_mag_{f}" for f in FILTERS]].to_numpy(dtype=float)
+    mu = df["mu_total"].to_numpy(dtype=float)
+    finite_peak = np.isfinite(peak)
+    usable = (df["num_images"].to_numpy() > 0) & np.isfinite(mu) & (mu > 0) & finite_peak.any(axis=1)
+    probability = np.zeros(len(df))
+    if not usable.any():
+        return probability
+    lens_distmod = distmod(df["z_lens"].to_numpy(dtype=float)[usable])[:, np.newaxis]
+    limit = np.minimum(_DEEPEST_DEPTH, M_CUT + lens_distmod)
+    unlensed = np.where(finite_peak[usable], peak[usable], np.inf) + 2.5 * np.log10(mu[usable])[:, np.newaxis]
+    mu_needed = 10.0 ** (0.4 * (unlensed - limit).min(axis=1))
+    probability[usable] = survival(mu_needed)
+    return probability
+
+
+def _rate(x) -> tuple[float, float]:
+    """``SR_PER_1000_DEG2`` times the mean of ``x`` over all rows, and its standard error (0 for one row)."""
+    n = len(x)
+    rate = float(SR_PER_1000_DEG2 * x.sum() / n)
+    # x.std(ddof=1)**2 = (sum(x**2) - sum(x)**2 / n) / (n - 1), computed without cancellation.
+    se = float(SR_PER_1000_DEG2 * x.std(ddof=1) / np.sqrt(n)) if n > 1 else 0.0
+    return rate, se
+
+
+def summarise(df, survival=None) -> dict:
+    """The pilot statistics of one class's reduced rows.
+
+    The marginalised entries (``bright_rate_marg``, ``bright_rate_marg_se``, ``ess_bright_marg``) need
+    the survival function of the pooled magnifications (see ``magnification_survival``); without one
+    they are NaN.
+    """
     weight = df["weight"].to_numpy(dtype=float)
     kept = df["kept"].to_numpy(dtype=bool)
     failed = df["failed"].to_numpy(dtype=bool)
     bright = kept & _bright(df)
     n = len(df)
+    bright_weight = np.where(bright, weight, 0.0)
+    bright_rate, bright_rate_se = _rate(bright_weight)
+    if survival is None:
+        rate_marg, rate_marg_se, ess_marg = np.nan, np.nan, np.nan
+    else:
+        marginalised_weight = weight * marginalised_bright_probability(df, survival)
+        rate_marg, rate_marg_se = _rate(marginalised_weight)
+        ess_marg = effective_sample_size(marginalised_weight)
     return {
         "n": n,
         "n_failed": int(failed.sum()),
@@ -65,6 +153,12 @@ def summarise(df) -> dict:
         "ess_kept": effective_sample_size(weight[kept]),
         "n_bright": int(bright.sum()),
         "ess_bright": effective_sample_size(weight[bright]),
+        "top_share_bright": float(bright_weight.max() / bright_weight.sum()) if bright_weight.sum() > 0 else np.nan,
+        "bright_rate_per_1000deg2": bright_rate,
+        "bright_rate_se": bright_rate_se,
+        "bright_rate_marg": rate_marg,
+        "bright_rate_marg_se": rate_marg_se,
+        "ess_bright_marg": ess_marg,
         "lensed_rate_per_1000deg2": float(SR_PER_1000_DEG2 * weight.mean()),
         "lensed_rate_se": float(SR_PER_1000_DEG2 * weight.std(ddof=1) / np.sqrt(n)) if n > 1 else np.nan,
         "kept_rate_per_1000deg2": float(SR_PER_1000_DEG2 * np.where(kept, weight, 0.0).mean()),
@@ -74,18 +168,45 @@ def summarise(df) -> dict:
 
 
 _COLUMNS = ["n", "n_failed", "failed_share", "kept_fraction", "ess_all", "ess_kept", "n_bright", "ess_bright",
-            "lensed_rate_per_1000deg2", "lensed_rate_se", "kept_rate_per_1000deg2", "z_source_q95_kept",
-            "n_truncated"]
+            "top_share_bright", "bright_rate_per_1000deg2", "bright_rate_se", "bright_rate_marg",
+            "bright_rate_marg_se", "ess_bright_marg", "lensed_rate_per_1000deg2", "lensed_rate_se",
+            "kept_rate_per_1000deg2", "z_source_q95_kept", "n_truncated"]
+
+_CONVERGENCE_COLUMNS = ["seeds", "n", "n_bright", "ess_bright", "bright_rate_per_1000deg2", "bright_rate_se",
+                        "top_share_bright", "bright_rate_marg", "bright_rate_marg_se"]
 
 
-def _row(label, s) -> str:
-    cells = [str(s[c]) if isinstance(s[c], int) else f"{s[c]:.4g}" for c in _COLUMNS]
-    return "| " + " | ".join([label, *cells]) + " |"
+def convergence(df, survival) -> pd.DataFrame:
+    """The bright and marginalised rates of one class's rows for its first 1, 2, 4, 8, ... seeds, in
+    increasing order of seed, and for all of them: one row per number of seeds, ``seeds``.
+
+    ``survival`` is passed to ``summarise`` for every row.
+    """
+    seeds = np.sort(df["seed"].unique())
+    counts = [2**j for j in range(len(seeds).bit_length()) if 2**j < len(seeds)] + [len(seeds)]
+    rows = []
+    for k in counts:
+        s = summarise(df[df["seed"].isin(seeds[:k])], survival)
+        rows.append({"seeds": k, **{c: s[c] for c in _CONVERGENCE_COLUMNS[1:]}})
+    return pd.DataFrame(rows, columns=_CONVERGENCE_COLUMNS)
+
+
+def _cell(value) -> str:
+    return str(value) if isinstance(value, (int, np.integer)) else f"{value:.4g}"
+
+
+def _table(header, rows) -> list[str]:
+    """The lines of a Markdown table with the column names ``header`` and the cells ``rows``."""
+    lines = ["| " + " | ".join(header) + " |", "|" + " --- |" * len(header)]
+    return lines + ["| " + " | ".join(row) + " |" for row in rows]
 
 
 def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
     """Write a Markdown table with one row per class, the tilted-versus-plain SN Ia comparison if
-    ``plain_paths`` is given, and the failure gate line.
+    ``plain_paths`` is given, the failure gate line, a convergence table per class and how to read them.
+
+    The marginalised rates use the magnifications of every class in ``reduced_paths`` (not those of
+    ``plain_paths``).
 
     Raises
     ------
@@ -101,9 +222,10 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
     classes = [c for c in SN_CLASSES if c in set(df["sn_class"])]
     if not classes:
         raise ValueError(f"the reduced tables hold no rows of a known class {SN_CLASSES}")
-    stats = {c: summarise(df[df["sn_class"] == c]) for c in classes}
-    lines = ["| class | " + " | ".join(_COLUMNS) + " |", "|" + " --- |" * (len(_COLUMNS) + 1)]
-    lines += [_row(c, stats[c]) for c in classes]
+    by_class = {c: df[df["sn_class"] == c] for c in classes}
+    survival = magnification_survival(_magnification_pool(df[df["sn_class"].isin(classes)]))
+    stats = {c: summarise(by_class[c], survival) for c in classes}
+    lines = _table(["class", *_COLUMNS], [[c, *(_cell(stats[c][k]) for k in _COLUMNS)] for c in classes])
     lines += [
         "",
         "n_bright and ess_bright count the kept systems that, in at least one filter, peak brighter than "
@@ -138,7 +260,35 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
             f"Difference: {difference:.4g} ({significance})",
         ]
     passed = all(s["failed_share"] <= FAILURE_GATE for s in stats.values())
-    lines += ["", f"Failure gate: {'PASS' if passed else 'FAIL'}", ""]
+    lines += [
+        "",
+        f"Failure gate: {'PASS' if passed else 'FAIL'}",
+        "",
+        "## Convergence of the identifiable rate",
+        "",
+        "Each table gives the rates of the class's first 1, 2, 4, ... seeds, in increasing order of seed, "
+        "and of all of them.",
+    ]
+    for c in classes:
+        table = convergence(by_class[c], survival)
+        lines += ["", f"### {c}", ""]
+        lines += _table(_CONVERGENCE_COLUMNS, [[_cell(v) for v in row] for row in table.itertuples(index=False)])
+    lines += [
+        "",
+        "## How to read this",
+        "",
+        "The direct rate of identifiable systems, bright_rate_per_1000deg2, is the weight of the bright "
+        "systems that happened to be drawn. When one system carries a large share of it (top_share_bright "
+        "above about 0.2), or the rate moves by more than its error (bright_rate_se) from one row of a "
+        "convergence table to the next, the direct rate and its error are not yet reliable. The "
+        "marginalised rate, bright_rate_marg, replaces each system's own magnification by the "
+        "magnification distribution of all simulated lens systems, which removes most of that noise. It is "
+        "an approximation: it assumes one magnification distribution for every lens, attaches a mu^-2 tail "
+        "beyond the pooled sample, and takes the summed peak of the images as the total magnification "
+        "times one image's peak. A direct rate well below the marginalised one means that the rare events "
+        "that carry the rate have not been drawn yet.",
+        "",
+    ]
     Path(out_path).write_text("\n".join(lines))
 
 

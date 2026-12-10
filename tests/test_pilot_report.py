@@ -1,22 +1,49 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from ztf_iv_forecasts.conditions import DEPTH_5SIGMA, MAX_EXPOSURES, SR_PER_1000_DEG2
 from ztf_iv_forecasts.cosmology import distmod
-from ztf_iv_forecasts.pilot_report import M_CUT, effective_sample_size, main, summarise, write_summary
+from ztf_iv_forecasts.pilot_report import (
+    M_CUT,
+    convergence,
+    effective_sample_size,
+    magnification_survival,
+    main,
+    marginalised_bright_probability,
+    summarise,
+    write_summary,
+)
+
+_CONVERGENCE_COLUMNS = ["seeds", "n", "n_bright", "ess_bright", "bright_rate_per_1000deg2", "bright_rate_se",
+                        "top_share_bright", "bright_rate_marg", "bright_rate_marg_se"]
 
 
 def _frame():
-    """Four SN Ia systems: 0 and 2 kept and bright, 1 failed, 3 bright but not kept."""
+    """Four SN Ia systems of seed 1: 0 and 2 kept and bright, 1 failed, 3 bright but not kept."""
     dm = distmod(np.array([0.2, 0.4, 0.3, 0.5]))
     return pd.DataFrame({
-        "sn_class": "Ia", "weight": [4.0, 0.0, 2.0, 2.0], "weight_sis": [3.0, 1.0, 2.0, 2.0],
+        "sn_class": "Ia", "seed": 1, "weight": [4.0, 0.0, 2.0, 2.0], "weight_sis": [3.0, 1.0, 2.0, 2.0],
         "failed": [False, True, False, False], "kept": [True, False, True, False],
+        "num_images": [2, 0, 4, 2], "mu_total": [3.0, np.nan, 8.0, 5.0],
         "z_source": [0.3, 0.9, 0.5, 1.5], "window_truncated": [False, False, True, False],
         "z_lens": [0.2, 0.4, 0.3, 0.5],
         "peak_mag_g": [np.inf, np.inf, dm[2] - 21.0, dm[3] - 21.0],
         "peak_mag_r": [dm[0] - 21.0, np.inf, np.inf, np.inf],
         "peak_mag_i": [np.inf, np.inf, np.inf, np.inf]})
+
+
+def _ten_rows():
+    """Ten rows whose only kept and bright systems are the first two, of weights 3 and 1."""
+    bright = _frame().iloc[[0, 2]].assign(weight=[3.0, 1.0])
+    return pd.concat([bright, *[_frame().iloc[[1, 3]]] * 4], ignore_index=True)
+
+
+def _half(mu):
+    """A survival function that is 0.5 everywhere."""
+    return np.full(np.shape(mu), 0.5)
 
 
 def test_effective_sample_size():
@@ -91,3 +118,133 @@ def test_a_missing_comparison_class_is_named(tmp_path):
     plain = _write(tmp_path / "plain.parquet", _frame())
     with pytest.raises(ValueError, match="no Ia rows in the tilted tables"):
         write_summary(tilted, tmp_path / "summary.md", plain_paths=plain)
+
+
+def test_the_magnification_survival_is_the_pool_then_a_mu_minus_two_tail():
+    pool = np.arange(1.0, 1001.0)                         # tail fraction 10 / 1000 = 0.01
+    survival = magnification_survival(pool)
+    mu_t = np.quantile(pool, 0.99)
+    assert survival(500.0) == pytest.approx(0.5)
+    assert survival(mu_t) == pytest.approx(np.count_nonzero(pool > mu_t) / 1000.0)
+    assert survival(2 * mu_t) == pytest.approx(0.01 / 4)
+    assert survival(np.array([500.0, 2 * mu_t])) == pytest.approx([0.5, 0.01 / 4])
+
+
+def test_the_tail_fraction_is_kept_between_half_a_percent_and_a_half():
+    for size in (20, 10):                                 # 10 / 20 = 0.5, and 10 / 10 is lowered to 0.5
+        pool = np.arange(1.0, size + 1.0)
+        assert magnification_survival(pool)(2 * np.quantile(pool, 0.5)) == pytest.approx(0.5 / 4)
+    pool = np.arange(1.0, 4001.0)                         # 10 / 4000 is raised to 0.005
+    assert magnification_survival(pool)(2 * np.quantile(pool, 0.995)) == pytest.approx(0.005 / 4)
+
+
+def test_the_survival_of_a_non_finite_magnification_or_of_an_empty_pool_is_zero():
+    survival = magnification_survival(np.arange(1.0, 1001.0))
+    assert survival(np.nan) == 0.0 and survival(np.inf) == 0.0
+    empty = magnification_survival(np.array([]))
+    assert empty(0.5) == 0.0 and empty(np.array([0.5, 2.0, np.inf])).tolist() == [0.0, 0.0, 0.0]
+
+
+def test_the_marginalised_probability_is_the_survival_of_the_smallest_needed_magnification():
+    survival = magnification_survival(np.arange(1.0, 1001.0))    # S(50.5) = 0.95, S(100.5) = 0.9, S(200.5) = 0.8
+    depth = {f: DEPTH_5SIGMA[f] + 1.25 * np.log10(MAX_EXPOSURES) for f in "gri"}
+    far, near = 0.6, 0.2
+    assert M_CUT + distmod(far) > max(depth.values())     # a far lens: the limit is the depth
+    assert M_CUT + distmod(near) < min(depth.values())    # a near lens: the limit is the absolute-magnitude cut
+    cut = float(M_CUT + distmod(near))
+
+    def peak(limit, mu_needed, mu_total):
+        """The lensed peak of a system that needs ``mu_needed`` to reach ``limit``."""
+        return limit + 2.5 * np.log10(mu_needed) - 2.5 * np.log10(mu_total)
+
+    frame = pd.DataFrame({
+        # 0 is brighter than the depth unlensed; 1 failed; 2 has no finite peak; 3 needs less in r than in g;
+        # 4 is near and needs 100.5 to reach the cut in i (but less than 40 to reach the i depth).
+        "num_images": [2, 0, 2, 4, 2],
+        "mu_total": [10.0, 0.0, 5.0, 4.0, 3.0],
+        "z_lens": [far, far, far, far, near],
+        "peak_mag_g": [peak(depth["g"], 0.5, 10.0), 18.0, np.inf, peak(depth["g"], 200.5, 4.0), np.inf],
+        "peak_mag_r": [np.inf, 18.0, np.inf, peak(depth["r"], 50.5, 4.0), np.inf],
+        "peak_mag_i": [np.inf, np.inf, np.inf, np.inf, peak(cut, 100.5, 3.0)],
+    })
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        p = marginalised_bright_probability(frame, survival)
+    assert isinstance(p, np.ndarray) and p.tolist() == pytest.approx([1.0, 0.0, 0.0, 0.95, 0.9])
+
+
+def test_the_bright_rate_its_error_and_the_top_share():
+    s = summarise(_ten_rows())
+    keys = list(s)
+    after = keys[keys.index("ess_bright") + 1:keys.index("ess_bright") + 7]
+    assert after == ["top_share_bright", "bright_rate_per_1000deg2", "bright_rate_se", "bright_rate_marg",
+                     "bright_rate_marg_se", "ess_bright_marg"]
+    assert s["n"] == 10 and s["n_bright"] == 2
+    assert s["bright_rate_per_1000deg2"] == pytest.approx(SR_PER_1000_DEG2 * 4.0 / 10.0)
+    assert s["bright_rate_se"] == pytest.approx(SR_PER_1000_DEG2 * np.sqrt((10.0 - 16.0 / 10.0) / 9.0 / 10.0))
+    assert s["top_share_bright"] == pytest.approx(0.75)
+    dark = summarise(_ten_rows().assign(kept=False))
+    assert np.isnan(dark["top_share_bright"])
+    assert dark["bright_rate_per_1000deg2"] == 0.0 and dark["bright_rate_se"] == 0.0
+    assert summarise(_frame().iloc[[0]])["bright_rate_se"] == 0.0
+
+
+def test_the_marginalised_rate_needs_a_survival_function():
+    marginalised = ("bright_rate_marg", "bright_rate_marg_se", "ess_bright_marg")
+    assert all(np.isnan(summarise(_ten_rows())[k]) for k in marginalised)
+    s = summarise(_ten_rows(), survival=_half)
+    # p = 0.5 for every system with images and a finite peak, kept or not: y = 1.5, 0.5 and four times 1.0.
+    assert s["bright_rate_marg"] == pytest.approx(SR_PER_1000_DEG2 * 6.0 / 10.0)
+    assert s["bright_rate_marg_se"] == pytest.approx(SR_PER_1000_DEG2 * np.sqrt((6.5 - 36.0 / 10.0) / 9.0 / 10.0))
+    assert s["ess_bright_marg"] == pytest.approx(36.0 / 6.5)
+    assert summarise(_ten_rows(), survival=lambda mu: np.zeros(np.shape(mu)))["ess_bright_marg"] == 0.0
+
+
+def test_the_convergence_table_doubles_the_seeds_and_ends_with_all_of_them():
+    sizes = {10: 4, 20: 2, 30: 4, 40: 1, 50: 3}
+    frame = pd.concat([_frame().iloc[:sizes[s]].assign(seed=s) for s in (30, 50, 10, 40, 20)], ignore_index=True)
+    table = convergence(frame, _half)
+    assert list(table.columns) == _CONVERGENCE_COLUMNS
+    assert table["seeds"].tolist() == [1, 2, 4, 5] and table["n"].tolist() == [4, 6, 11, 14]
+    first = summarise(frame[frame["seed"] == 10], _half)
+    assert table["bright_rate_per_1000deg2"].iloc[0] == pytest.approx(first["bright_rate_per_1000deg2"])
+    assert table["bright_rate_marg"].iloc[-1] == pytest.approx(summarise(frame, _half)["bright_rate_marg"])
+    one = convergence(_frame(), _half)
+    assert one["seeds"].tolist() == [1] and one["n"].tolist() == [4]
+
+
+def test_the_written_summary_ends_with_the_convergence_of_the_identifiable_rate(tmp_path):
+    paths = []
+    for sn_class, scale in (("Ia", 1.0), ("II", 10.0)):
+        for seed in (1, 2):
+            frame = _frame().assign(sn_class=sn_class, seed=seed, mu_total=_frame()["mu_total"] * scale * seed)
+            paths += _write(tmp_path / f"{sn_class}_seed{seed}_reduced.parquet", frame)
+    out = tmp_path / "summary.md"
+    write_summary(paths, out)
+    text = out.read_text()
+    assert ("| ess_bright | top_share_bright | bright_rate_per_1000deg2 | bright_rate_se | bright_rate_marg "
+            "| bright_rate_marg_se | ess_bright_marg | lensed_rate_per_1000deg2 |") in text
+    heading = text.index("## Convergence of the identifiable rate")
+    assert text.index("Failure gate: FAIL") < heading < text.index("### Ia") < text.index("### II")
+    assert text.count("| " + " | ".join(_CONVERGENCE_COLUMNS) + " |") == 2
+    assert text.index("### II") < text.index("How to read this") and "have not been drawn yet" in text
+    cells = [c.strip() for line in text.splitlines() if line.startswith("|") for c in line.split("|")]
+    assert "nan" not in cells                              # the survival function was passed
+    # The pool holds the magnifications of both classes, not only of the class summarised.
+    df = pd.concat([pd.read_parquet(p) for p in paths], ignore_index=True)
+    with_images = df[df["num_images"] > 0]
+    ia = df[df["sn_class"] == "Ia"]
+    pooled = summarise(ia, magnification_survival(with_images["mu_total"]))["bright_rate_marg"]
+    alone = summarise(ia, magnification_survival(with_images.loc[with_images["sn_class"] == "Ia", "mu_total"]))
+    assert f"{pooled:.4g}" != f"{alone['bright_rate_marg']:.4g}"
+    assert f"| {pooled:.4g} |" in next(line for line in text.splitlines() if line.startswith("| Ia |"))
+
+
+def test_the_plain_draw_is_not_part_of_the_magnification_pool(tmp_path):
+    tilted = _write(tmp_path / "tilted.parquet", _frame())
+    plain = _write(tmp_path / "plain.parquet", _frame().assign(mu_total=1000.0))
+    write_summary(tilted, tmp_path / "alone.md")
+    write_summary(tilted, tmp_path / "compared.md", plain_paths=plain)
+    alone, compared = ((tmp_path / name).read_text() for name in ("alone.md", "compared.md"))
+    assert alone.split("Failure gate")[1] == compared.split("Failure gate")[1]
+    assert alone.split("\n\n")[0] == compared.split("\n\n")[0]  # the main table
