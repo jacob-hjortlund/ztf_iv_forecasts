@@ -265,3 +265,30 @@ A production table is trustworthy when all of these hold:
    ```bash
    python -m ztf_iv_forecasts.pilot_report --run-dir <runs> --out <file>
    ```
+
+## 7. Post-process the results
+
+Check the production directory first with the pilot summary of section 6, item 4 (with
+`PYTHONPATH=$PWD/src` as in section 3), and read it as `docs/pilot/pilot-summary.md` is read
+(its sections "How to read this" and "Reading"): the failure gate must
+pass; in each class's convergence table the bright rate should no longer move by several times
+its error from one row to the next; `top_share_bright` (the share of the bright rate carried by
+one system) should be well below 0.2; and the direct and marginalised bright rates should agree,
+with a small `marg_tail_share`. A class that fails these has rates that rest on a few systems.
+
+Then run the report and its figures, from any directory:
+
+```bash
+bash scripts/run_report.sh <reduced dir> <output dir> [jobs, default 16]
+```
+
+`N_REALISATIONS=<n>` in the environment sets the realisations of each system's phase and noise
+(default 4). The script writes `strategy_table.parquet` and `strategy_table.csv` (one row per
+slice, strategy and class, and for the classes summed), `report_meta.json` (the arguments, the
+files and seeds read per class, the reductions' commits and this repository's commit) and
+`figures/`, the three figures for the classes summed and for SN Ia. The post-processing needs
+numpy, pandas, pyarrow, matplotlib and astropy, but neither torch nor caustics. The report holds
+every class's light curves for the whole run, about 10 GB for a million systems per class at the
+pilot's kept fractions, plus about 70 MB per thread; at that size the four slices take about 2.5
+hours with 16 threads (`docs/pilot/pilot-results.md`, "Running this at production size"). The full
+grid of 27,332 strategies would take about 300 times as long and cannot yet be split across jobs.
