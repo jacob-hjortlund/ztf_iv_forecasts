@@ -41,6 +41,7 @@ def test_the_metadata_records_what_regenerates_a_run():
     assert isinstance(meta["dirty"], bool)
     assert set(meta["versions"]) == {"numpy", "scipy", "astropy", "sncosmo", "torch"}
     assert meta["versions"]["numpy"] == np.__version__
+    assert meta["sfd_recalibration"] == 0.86                          # E(B-V) = 0.86 x the SFD map value
     json.dumps(meta)                                                 # every value is plain JSON
 
 

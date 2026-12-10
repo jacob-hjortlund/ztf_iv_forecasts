@@ -15,7 +15,7 @@ import numpy as np
 from lightcurvelynx.simulate import simulate_lightcurves
 
 from ztf_iv_forecasts.model import SN_CLASSES, Z_MAX_DEFAULT, build_setup
-from ztf_iv_forecasts.sky import check_dustmaps
+from ztf_iv_forecasts.sky import SFD_RECALIBRATION, check_dustmaps
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 
@@ -68,10 +68,13 @@ def run_metadata(settings, *, num_samples, seed, num_jobs, batch_size) -> dict:
     ``settings`` are the setup's settings (``SimulationSetup.settings``). lightcurvelynx simulates
     ``effective_batch_size = min(batch_size, ceil(num_samples / num_jobs))`` systems per batch with
     one seed per batch, so the draws depend on ``num_jobs`` as well as on the seed and the class.
+    ``sfd_recalibration`` is the factor by which the Milky Way E(B-V) node multiplies the SFD map
+    value (``sky.SFD_RECALIBRATION``).
     """
     sn_class = settings["sn_class"]
     return {
         **settings,
+        "sfd_recalibration": SFD_RECALIBRATION,
         "num_samples": num_samples,
         "seed": seed,
         "batch_size": batch_size,

@@ -39,14 +39,43 @@ def test_a_single_draw_is_scalar():
     assert np.ndim(ra) == 0 and np.ndim(dec) == 0
 
 
-def test_dust_is_sfd_applied_in_the_observer_frame():
+def test_dust_is_recalibrated_sfd_applied_in_the_observer_frame():
     from dustmaps.sfd import SFDQuery
 
     node, effect = milky_way_dust(ra=150.0, dec=20.0)
     assert effect.rest_frame is False
     ebv = node.sample_parameters(num_samples=1)["mw_ebv"]["ebv"]
-    assert ebv == pytest.approx(float(LazySFDQuery().query(SkyCoord(150.0 * u.deg, 20.0 * u.deg))))
-    assert ebv == pytest.approx(float(SFDQuery(map_dir=str(dustmaps_dir() / "sfd")).query(SkyCoord(150.0 * u.deg, 20.0 * u.deg))))
+    position = SkyCoord(150.0 * u.deg, 20.0 * u.deg)
+    assert ebv == pytest.approx(0.86 * float(LazySFDQuery().query(position)))
+    assert ebv == pytest.approx(0.86 * float(SFDQuery(map_dir=str(dustmaps_dir() / "sfd")).query(position)))
+
+
+class _StandInMap:
+    """A dust map that gives E(B-V) = 0.1 everywhere, in place of the SFD maps."""
+
+    def query(self, coords):
+        return np.full(np.shape(coords.ra.deg), 0.1)[()]
+
+
+def test_the_reddening_is_the_map_value_times_the_schlafly_finkbeiner_factor(monkeypatch):
+    assert sky.SFD_RECALIBRATION == 0.86
+    monkeypatch.setattr(sky, "LazySFDQuery", _StandInMap)
+    node, _ = milky_way_dust(ra=150.0, dec=20.0)
+    assert node.sample_parameters(num_samples=1)["mw_ebv"]["ebv"] == pytest.approx(0.086, rel=1e-12)
+    sky_node = SkyPositionSampler(node_label="sky")
+    linked, _ = milky_way_dust(ra=sky_node.ra, dec=sky_node.dec)
+    ebv = linked.sample_parameters(num_samples=3, rng_info=np.random.default_rng(0))["mw_ebv"]["ebv"]
+    np.testing.assert_allclose(ebv, 0.086, rtol=1e-12)
+
+
+def test_the_recalibrated_dust_node_survives_pickling_to_a_worker(monkeypatch):
+    import cloudpickle
+
+    monkeypatch.setattr(sky, "LazySFDQuery", _StandInMap)
+    node, _ = milky_way_dust(ra=150.0, dec=20.0)
+    for module in (pickle, cloudpickle):          # the executor pickles the model with the standard pickle
+        clone = pickle.loads(module.dumps(node))
+        assert clone.sample_parameters(num_samples=1)["mw_ebv"]["ebv"] == pytest.approx(0.086, rel=1e-12)
 
 
 def test_the_lazy_query_pickles_small():

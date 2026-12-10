@@ -1,4 +1,5 @@
-"""Sky positions away from the Galactic plane, and the Milky Way dust at those positions."""
+"""Sky positions away from the Galactic plane, and the Milky Way dust at those positions (the SFD map,
+recalibrated by Schlafly & Finkbeiner 2011)."""
 
 import os
 from pathlib import Path
@@ -12,6 +13,11 @@ from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
 
 B_MIN_DEG = 7.0
 DEC_MIN_DEG = -31.0
+
+# Schlafly & Finkbeiner (2011) found that the SFD map overestimates reddening by 14%: with the
+# Fitzpatrick (1999) law at R_V = 3.1, which milky_way_dust applies, E(B-V) = 0.86 x E(B-V)_SFD.
+# The Milky Way E(B-V) node always returns the map value times this factor.
+SFD_RECALIBRATION = 0.86
 
 _DEFAULT_DUSTMAPS_DIR = "/home/jacob/PhD/Projects/JOLTEON/lightcurvelynx/data/dustmaps"
 _SFD_FILES = ("SFD_dust_4096_ngp.fits", "SFD_dust_4096_sgp.fits")
@@ -115,8 +121,21 @@ class LazySFDQuery:
         return self._sfd.query(coords)
 
 
+def recalibrated_sfd_ebv(sfd_ebv):
+    """The Milky Way E(B-V) from an SFD map value: ``SFD_RECALIBRATION`` times it, as float64.
+
+    A module-level function, so that the dust node that calls it pickles by reference to worker
+    processes (the standard pickle cannot pickle a lambda).
+    """
+    return (SFD_RECALIBRATION * np.asarray(sfd_ebv, dtype=float))[()]
+
+
 def milky_way_dust(ra, dec):
-    """The E(B-V) node (label ``mw_ebv``, output ``ebv``) and the observer-frame extinction effect."""
-    node = DustmapWrapper(LazySFDQuery(), ra=ra, dec=dec, node_label="mw_ebv")
+    """The E(B-V) node (label ``mw_ebv``, output ``ebv``) and the observer-frame extinction effect.
+
+    The node's E(B-V) is the SFD map value recalibrated by ``SFD_RECALIBRATION`` (Schlafly &
+    Finkbeiner 2011), and the effect applies it with the Fitzpatrick (1999) law at R_V = 3.1.
+    """
+    node = DustmapWrapper(LazySFDQuery(), ra=ra, dec=dec, ebv_func=recalibrated_sfd_ebv, node_label="mw_ebv")
     effect = ExtinctionEffect("fitzpatrick99", ebv=node, frame="observer", r_v=3.1, backend="extinction")
     return node, effect

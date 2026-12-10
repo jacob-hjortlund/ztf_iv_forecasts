@@ -10,7 +10,9 @@ The columns of the reduced table:
 - ``num_images``, ``mu_total`` (the summed magnification of the images), ``max_delay`` (days, the
   latest image's delay), ``area_arcsec2`` (the multiply-imaged region of the source plane),
   ``failed`` (the lens solver failed: no images and a zero ``weight``).
-- ``ra``, ``dec`` (degrees), ``ebv_mw`` (Milky Way E(B-V)), ``t0`` (the reference epoch, MJD).
+- ``ra``, ``dec`` (degrees), ``ebv_mw`` (the Milky Way E(B-V) the simulation applied: the SFD map
+  value times ``sky.SFD_RECALIBRATION`` = 0.86, the Schlafly & Finkbeiner 2011 recalibration, which
+  the run's metadata records as ``sfd_recalibration``), ``t0`` (the reference epoch, MJD).
 - ``x1``, ``c`` for SN Ia (NaN otherwise); ``template_index``, ``host_av``, ``mag_shift`` for core
   collapse (-1 or NaN otherwise).
 - ``weight`` (yr^-1 sr^-1), and ``weight_sis``, the same with the area of the SIS Einstein disc,
