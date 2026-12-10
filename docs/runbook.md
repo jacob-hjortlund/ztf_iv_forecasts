@@ -114,10 +114,11 @@ the nodes can see the staged data.
 
 ## 4. Choose NUM_SAMPLES and the array size
 
-Read `docs/pilot/pilot-summary.md` (from the pilot on the workstation). Its last section
-gives the wall-clock seconds per class for the pilot's systems and job count, and its table
-gives `ess_bright` per class: the effective sample size of the kept systems that, in some
-filter, peak brighter than the deepest stacked depth and at `peak_mag - distmod(z_lens) < -20.5`.
+Read `docs/pilot/pilot-summary.md` (from the pilot on the workstation). Its section "Time and
+size" gives the seconds per run and the core-seconds per system for the pilot's systems and job
+count, and its first table and its convergence tables give `ess_bright` per class: the effective
+sample size of the kept systems that, in some filter, peak brighter than the deepest stacked
+depth and at `peak_mag - distmod(z_lens) < -20.5`.
 It is an upper bound on what the deepest strategy could identify; `ess_kept` overstates that
 several times over, so size the run from `ess_bright`.
 
@@ -126,11 +127,15 @@ several times over, so size the run from `ess_bright`.
   `NUM_SAMPLES * time_per_system_per_core / 64` seconds. Pick `NUM_SAMPLES` so that this is
   well under the 48-hour limit (aim for 24 hours or less, to leave room for slow batches),
   and remember the reduction time on top.
-- The effective sample size adds across seeds roughly in proportion to the number of
-  systems. Take the `ess_bright` per system from the pilot (`ess_bright / n`), then
-  `array_size = ceil(target_ess_bright / (ess_bright_per_system * NUM_SAMPLES))`.
-  Classes with a low `ess_bright` need more tasks. The target is the precision the analysis
-  needs; decide it before submitting.
+- With the `ess_bright` per system from the pilot (`ess_bright / n`), the formula
+  `array_size = ceil(target_ess_bright / (ess_bright_per_system * NUM_SAMPLES))` holds only for
+  a class whose `ess_bright` has grown in proportion to the number simulated in the summary's
+  convergence table (in the overnight pilot that is SN Ia only, about 3 per 1,000 systems). For
+  a class where a single system carries a large share (`top_share_bright` above about 0.2) the
+  effective sample grows more slowly, and the formula gives a lower limit on the size; the
+  summary's section "Reading" ("What this means for the size of a production run") says what the
+  pilot found and what it recommends before a production run. The target is the precision the
+  analysis needs; decide it before submitting.
 - Check the partition's limits on array size and on simultaneous exclusive nodes (`scontrol
   show partition cops`, `sacctmgr show qos`); use `--array=1-50%10` to cap how many tasks
   run at once.

@@ -36,11 +36,12 @@ output of
 
 ```bash
 PYTHONPATH=src python -m ztf_iv_forecasts.pilot_report --run-dir runs/pilot --plain-dir runs/pilot_plain \
-    --out docs/pilot/pilot-summary.md
+    --out <file>
 ```
 
-run at commit afafc4f. The sections "Time and size" and "Reading" after it were written by hand
-from the numbers in this document and in `runs/pilot_timings.tsv`.
+run at commit afafc4f, pasted between the hand-written sections. The sections "Time and size" and
+"Reading" after it were written by hand from the numbers in this document and in
+`runs/pilot_timings.tsv`.
 
 ### The columns of the generated tables
 
@@ -201,8 +202,8 @@ systems per batch.
   The two plain-draw runs took 387 and 385 seconds to simulate and 5 seconds each to reduce.
 - Size of a reduced table of 2,000 systems (median over the 8 rounds, in MB of 10⁶ bytes): Ia
   3.24, IIn 2.32, IIb 1.83, Ic 1.67, II 1.54, Ic-BL 1.50, Ib 1.44. The 56 tables take 108 MB
-  together; a run's metadata file is about 0.8 kB. The size follows the kept fraction, since only
-  kept systems carry light curves.
+  together; a run's metadata file is about 0.8 kB. The size roughly follows the kept fraction (the
+  length of the light curves matters too), since only kept systems carry light curves.
 - Memory: the 16 workers of a run used about 13 to 14 GB together, about 1 GB each, as seen on the
   machine during the night (the run does not record it).
 - The summary command itself took 2.6 seconds and at most 0.6 GB of memory (a peak resident set
@@ -228,7 +229,7 @@ every one has `top_share_bright` above 0.2 and `ess_bright` below 6, and three o
 and Ib) jump by many times the error of the earlier row between rows.
 
 - II: `top_share_bright` 0.30, `ess_bright` 5.5. One system carried the whole bright rate with
-  1 and 2 rounds (`top_share_bright` 1), so the rate halved as the sample doubled (0.0137, 0.0069,
+  1 and 2 rounds (`top_share_bright` 1), so the rate roughly halved as the sample doubled (0.0137, 0.0069,
   0.0042) until more bright systems appeared in rounds 5 to 8 (0.0090 ± 0.0038).
 - IIb: `top_share_bright` 0.38, `ess_bright` 4.1. The rate moved from 0.0025 ± 0.0020 with 2
   rounds to 0.052 ± 0.029 with 4, 25 times the earlier error, and is 0.078 ± 0.039 with 8.
@@ -237,7 +238,7 @@ and Ib) jump by many times the error of the earlier row between rows.
   and is 0.073 ± 0.033 with 8.
 - Ib: `top_share_bright` 0.50, `ess_bright` 2.7. The rate stayed between 0.00014 and 0.00038 for 1
   to 4 rounds, then moved to 0.0085 ± 0.0051 with 8, about 60 times the error of the row before.
-- Ic: `top_share_bright` 0.54, `ess_bright` 2.9. The rate halves as the sample doubles (0.0056,
+- Ic: `top_share_bright` 0.54, `ess_bright` 2.9. The rate roughly halves as the sample doubles (0.0056,
   0.0028, 0.0019, 0.0012 ± 0.0007), the pattern of one heavy system being diluted.
 - Ic-BL: `top_share_bright` 0.34, `ess_bright` 4.6. The rate is steady within its errors (0.0089
   to 0.0110, 0.0096 ± 0.0045 with 8 rounds), but one system still carries a third of it.
@@ -265,17 +266,17 @@ the terms of that paragraph:
   likely means that the rare events that carry the rate have not been drawn yet. But 75% and 67%
   of their marginalised rates need magnifications above the 99.5% quantile, so for these two
   classes the marginalised rate rests mostly on the μ⁻² law rather than on drawn systems.
-- Ib: the direct rate is above the marginalised one, by about half its own error, with
-  `top_share_bright` 0.50 and a jump in the last row of its convergence table; this most likely
-  means that a single drawn system is inflating the direct estimate. 45% of the marginalised rate
-  rests on the tail law.
+- Ib: the two estimates agree within the error of the direct rate, which is above the marginalised
+  one by only half its own error. But the jump in the last row of its convergence table (about 60
+  times the earlier error), together with `top_share_bright` 0.50, suggests that a single drawn
+  system carries much of the direct estimate. 45% of the marginalised rate rests on the tail law.
 - IIn and Ic-BL: the two estimates agree within the error of the direct rate; 41% and 24% of the
   marginalised rates rest on the tail law.
 - IIb: the two estimates agree, but the cross-check is not a converged number either. The
   marginalised effective sample is itself small (`ess_bright_marg` 7.5, against 50 to 2,206 for the
   other classes), and the marginalised rate moved from 0.050 to 0.074 between the last two rows of
-  the convergence table, with an error of 0.027 in the last row: one heavily weighted system
-  dominates the marginalised rate as well as the direct one. The results note
+  the convergence table, with an error of 0.027 in the last row: one system carries about a third
+  of the marginalised rate (0.36) and 0.38 of the direct one. The results note
   (`docs/pilot/pilot-results.md`, "Known limitations") traces this to rare, very bright luminosity
   draws on one template, SN 2011fu, which carry the IIb rate.
 
@@ -310,8 +311,13 @@ not in the source redshift: marginalising over the magnification raises the effe
 factor of roughly 2 (IIb) to 140 (IIn) depending on class, and by 14 or more for every class except
 IIb, while a redshift proposal tuned on this pilot would gain a factor of about 1.5. Before a
 production run, the sampling of source positions should be weighted towards high magnification (the
-lens node supports magnification-bounded regions with exact areas, and the minimum can be set per
-system from that supernova's unlensed brightness). For the core-collapse classes the luminosity draw
+lens node can draw source positions only where the magnification exceeds a minimum, which can be set
+per system from that supernova's unlensed brightness, and it returns the area of that region for the
+weight; a trial on 20 lens systems of this project's population, outside the repository, solved every
+system at minima of 10 and 30 at about the cost of an ordinary draw, and found that at a minimum of 30
+a Monte Carlo estimate of the region's area is a median of 4.5% smaller than the area from the
+region's outline, and up to 27% smaller for single systems, so the weights should use the Monte Carlo
+estimate there). For the core-collapse classes the luminosity draw
 needs the same treatment (a draw weighted towards bright supernovae, with exact weights), or the tail
 must be bounded, because after the magnification it is the rare bright draw that carries the rate.
 Without these changes, a direct production run needs, for an effective sample of about a thousand

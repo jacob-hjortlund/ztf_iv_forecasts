@@ -54,11 +54,12 @@ class and for the classes summed, from 89 distinct strategies in four slices.
   of exposure factor over cadence, capped at 17,400 deg², and its "budget used" is the share of
   the nightly time it uses.
 - **The slices.** `cadence_only`: the three filters at a common cadence of 1 to 7 nights, one
-  exposure per visit (the effect of cadence alone, compared per area). `common`: the same cadences
-  with the smallest common exposure factor that uses the whole nightly time at the capped area (the
-  effect of cadence at fixed telescope time). `one_filter`: one filter's cadence and exposures
-  varied, the other two as in the reference. `area_depth`: one to four exposures per visit at
-  cadences of 2 and 3 nights, so that depth is traded against area.
+  exposure per visit (the effect of cadence alone, compared per area). `common`: the same cadences,
+  each using the whole nightly time: up to 3 nights at one exposure per visit over a smaller area,
+  from 4 nights at the capped area of 17,400 deg² with the smallest common exposure factor that
+  uses the whole time (the effect of cadence at fixed telescope time). `one_filter`: one filter's
+  cadence and exposures varied, the other two as in the reference. `area_depth`: one to four
+  exposures per visit at cadences of 2 and 3 nights, so that depth is traded against area.
 - **Identification.** An epoch is a detection when its signal-to-noise ratio is above 5. A system
   is identified at the first detection at which it has at least 5 detections, in at least 2
   filters, spanning at least 5 days, and including one whose magnitude minus the lens galaxy's
@@ -176,7 +177,7 @@ SN Ia, lead times and ratios to the reference:
 
 | strategy | Δt_disc 16% (days) | Δt_disc median (days) | Δt_disc 84% (days) | yield ratio, identified | yield ratio, before peak |
 | --- | --- | --- | --- | --- | --- |
-| `g1x/1 r1x/1 i1x/1 shared` | -0.05 ± 1.6 | 7.0 ± 1.4 | 11.4 ± 0.7 | 0.49 ± 0.07 | 0.47 ± 0.05 |
+| `g1x/1 r1x/1 i1x/1 shared` | -0.0 ± 1.6 | 7.0 ± 1.4 | 11.4 ± 0.7 | 0.49 ± 0.07 | 0.47 ± 0.05 |
 | `g1x/2 r1x/2 i1x/2 shared` | 0.9 ± 1.1 | 6.4 ± 0.9 | 10.4 ± 1.0 | 0.79 ± 0.06 | 0.80 ± 0.07 |
 | `g1x/2 r1x/2 i1x/2 staggered` | -3.7 ± 3.0 | 6.6 ± 0.9 | 9.9 ± 1.1 | 0.83 ± 0.08 | 0.74 ± 0.03 |
 | `g1x/3 r1x/3 i1x/3 shared` | 1.2 ± 1.4 | 5.4 ± 0.8 | 9.9 ± 1.5 | 1 (reference) | 1 (reference) |
@@ -226,25 +227,25 @@ Ia at fixed telescope time, cadences of 1 and 2 nights (over 5,000 and 10,000 de
 identified supernovae than the reference, with yield ratios of 0.49 ± 0.07 and 0.79 ± 0.06, and
 the same holds before peak (0.47 ± 0.05 and 0.80 ± 0.07). The longer cadences over the capped
 area give more identified supernovae (1.34 ± 0.11 at 4 nights, 1.42 ± 0.18 at 5, 1.62 ± 0.23 at
-7). Before peak the 4- and 5-night cadences gain at most 13% (1.13 ± 0.05 at 4 nights), and the
-7-night cadence
-gives fewer (0.73 ± 0.11); the median lead time falls from 7.0 ± 1.4 days at 1 night to
--1.0 ± 1.4 days at 7 nights. Shared and staggered filters can be
-compared through a paired error only at 3 nights, where the staggered strategy is the one compared
-with the reference: 1.21 ± 0.15 identified and 1.02 ± 0.03 before peak, both within two paired
-errors of 1, so this pilot cannot tell them apart. The summed classes show the same pattern, with
-larger errors and a median lead time near zero, since the core-collapse systems that enter the sum
-are mostly identified after peak.
+7). Before peak the 4-night cadence gains about 13% (1.13 ± 0.05 shared, 1.13 ± 0.02 staggered)
+and the 5-night cadence less (1.05 ± 0.05 shared, 1.11 ± 0.03 staggered), while the 7-night
+cadence gives fewer (0.73 ± 0.11); the median lead time falls from 7.0 ± 1.4 days at 1 night to
+-1.0 ± 1.4 days at 7 nights. Shared and staggered filters can be compared through a paired error
+only at 3 nights, where the staggered strategy is the one compared with the reference:
+1.21 ± 0.15 identified and 1.02 ± 0.03 before peak, both within two paired errors of 1, so this
+pilot cannot tell them apart. The summed classes show the same pattern, with larger Monte Carlo
+errors on the rates, and a median lead time within about two days of zero up to 5 nights (-0.9
+to 2.0 days) and of about -4 to -5 days at 7.
 
 ## Sanity check against the literature
 
 The yields of the reference strategy next to the ZTF yields quoted in the abstracts of Goldstein,
 Nugent and Goobar 2019 (arXiv:1809.10147) and Sagués Carracedo et al. 2024 (arXiv:2406.00052).
-The abstracts' numbers and selections are taken from
-`.superpowers/sdd/2026-12-09-postprocessing/literature-abstracts.md`, where they were copied from
-arXiv on 10 December 2026; nothing here is added from memory. The two papers use different
-selections from each other and from this project, so only the order of magnitude is compared. Our
-reference strategy observes g, r and i every third night over 15,000 deg² with one exposure per
+The abstracts' numbers and selections are taken from `docs/pilot/literature-abstracts.md`, where
+they were copied from arXiv on 10 December 2026; nothing here is added from memory. The two
+papers use different selections from each other and from this project, so only the order of
+magnitude is compared. Our reference strategy observes g, r and i every third night over
+15,000 deg² with one exposure per
 visit, and identifies systems by the criterion above.
 
 | source | selection | SN Ia per year | core collapse per year | total per year |
@@ -252,8 +253,8 @@ visit, and identifies systems by the criterion above.
 | Goldstein et al. 2019 | pixel-level simulations including dust, observing strategy and several subtypes; discovery with the resolution-insensitive strategy of Goldstein et al. (2018); fiducial observing strategies | 1.22, plus 0.17 91T-like and 0.02 91bg-like | IIP 2.76, IIL 0.31, Ib/c 0.36, IIn at least 3.75 (sum, computed here: at least 7.18) | at least 8.60 |
 | Sagués Carracedo et al. 2024 | simulated light curves over 5.33 years of the survey from the actual ZTF observation logs; identification with the magnification method | about 1.36 | about 3.08 | sum, computed here: about 4.44 |
 | Sagués Carracedo et al. 2024, with m < 19 mag | the same, plus a spectroscopic-style cut at m < 19 mag | 0.17 | 0.32 | sum, computed here: 0.49 |
-| this pilot, identified | the reference strategy and the identification above | 1.62 ± 0.34 | 1.18 ± 0.57: IIb 0.64, IIn 0.51, II 0.024, Ib, Ic and Ic-BL together 0.010 | 2.80 ± 0.66 |
-| this pilot, spectroscopic | the same, weighted by a follow-up efficiency of 50% at 19.5 mag | 0.49 ± 0.11 | 0.37 ± 0.27 | 0.86 ± 0.29 |
+| this pilot, identified | the reference strategy and the identification above | 1.62 ± 0.34 | 1.18 ± 0.57: IIb 0.64, IIn 0.51, II 0.024, Ib, Ic and Ic-BL together 0.010 ± 0.003 | 2.80 ± 0.66 |
+| this pilot, spectroscopic | the same, weighted by a follow-up efficiency of 50% at 19.5 mag | 0.49 ± 0.11 | 0.37 ± 0.26 | 0.86 ± 0.29 |
 
 (Our core-collapse yields are the sums of the class yields in the table of effective sample sizes,
 with their errors added in quadrature.)
@@ -266,10 +267,10 @@ with their errors added in quadrature.)
 - **The core-collapse classes do not agree, class by class.** Our total of 1.18 ± 0.57 per year is
   2.6 times lower than the 3.08 of Sagués Carracedo et al. and about 6 times lower than the at
   least 7.18 of Goldstein et al., so within an order of magnitude of both, but it is made up
-  differently. Type II: 0.024 ± 0.015 per year
-  against 2.76 + 0.31 = 3.07 for IIP and IIL in Goldstein et al., about 130 times lower, two orders
-  of magnitude. Ib, Ic and Ic-BL together: 0.010 against 0.36 for Ib/c, about 36 times lower, more
-  than an order of magnitude. IIn: 0.51 ± 0.30 against at least 3.75, at least 7 times lower. Half
+  differently. Type II: 0.024 ± 0.015 per year against 2.76 + 0.31 = 3.07 for IIP and IIL in
+  Goldstein et al., about 130 times lower, two orders of magnitude. Ib, Ic and Ic-BL together:
+  0.010 ± 0.003 against 0.36 for Ib/c, about 36 times lower, more than an order of magnitude.
+  IIn: 0.51 ± 0.30 against at least 3.75, at least 7 times lower. Half
   of our core-collapse total is type IIb (0.64 ± 0.48, from 1.8 effective systems), a class the
   abstract of Goldstein et al. does not list and whose rate here is a product of the luminosity
   tail described under "Known limitations". The pilot summary's cross-check suggests that the
@@ -286,7 +287,7 @@ contribution to the identification rate, is 22.9 for SN Ia (16% to 84% range 11.
 systems) and 22.9 for all classes together (7.4 to 47.7, 1,114 systems), the same order as
 theirs. These were computed for this note by evaluating the reference strategy again with the
 report's own random streams (the rates reproduce the table exactly) and reading `mu_total` from
-the reduced tables; the script is not part of the repository.
+the reduced tables; the script is `docs/pilot/analysis/identified_magnifications.py`.
 
 ## Figures
 
@@ -346,11 +347,16 @@ note under each figure repeats the reference strategy's effective sample sizes f
   therefore carried by the bright end of each class's luminosity function, which the model builds
   from the templates' own spread plus a Gaussian scatter with no upper limit (a class r.m.s., root
   mean square, of 0.95 to 1.38 mag). The table below was computed for this note from the reduced
-  tables' `template_index`, `mag_shift` and `host_av` columns; the script is not part of the
-  repository. To redo it: for each system, the peak absolute magnitude in the Bessell R band (Vega)
-  after host dust is the template's own peak plus `mag_shift` plus the R-band extinction of its
-  `host_av`, and each system is weighted by its contribution to the marginalised bright rate of the
-  pilot summary (`weight` times its marginalised probability of being bright).
+  tables' `template_index`, `mag_shift` and `host_av` columns. This analysis was done by the
+  session's controller (the orchestrating model), separately from the implementation of this note;
+  its scripts are in `docs/pilot/analysis/` (`lf_tail.py` for the table and the redshifts,
+  `top_marg.py`, `iib_templates.py` and `template_lightcurves.py` for the statements that follow
+  it). To redo the table: for each system, the peak absolute magnitude in the Bessell R band (Vega)
+  after host dust is the peak of the template as sncosmo gives it (before the correction this
+  project applies to two templates, which is already part of `mag_shift`) plus `mag_shift` plus the
+  R-band extinction of its `host_av`, and each system is weighted by its contribution to the
+  marginalised bright rate of the pilot summary (`weight` times its marginalised probability of
+  being bright).
 
   | class | share of the marginalised bright rate from systems brighter than the class mean by more than 2 / 2.5 / 3 r.m.s. | median peak M_R of the contributing systems (class mean) | template with the largest share |
   | --- | --- | --- | --- |
@@ -363,23 +369,25 @@ note under each figure repeats the reference strategy's effective sample sizes f
 
   For II, IIb, Ib and Ic about a third or more of the marginalised bright rate comes from draws
   more than 2 r.m.s. brighter than the class mean. For IIb about half comes from beyond 3 r.m.s.,
-  at peak magnitudes (M_R about -20.6 at the median) at which no type IIb supernova has been
-  observed.
+  at peak magnitudes (M_R about -20.6 at the median) 2.8 r.m.s. brighter than the class mean of
+  -16.69.
 
   Two classes rest on one template each: SN 2011fu for IIb (0.89 of the marginalised bright rate)
   and SN 2006aj for Ic-BL (0.96). Both are far brighter in the rest-frame near ultraviolet than the
   other templates of their class.
-  - SN 2011fu: the template's brightest point is its first peak, two days before its phase zero
-    (the cooling phase after shock breakout), at about -18.5 mag in a rest-frame band from 5500 to
-    7000 Å and -18.6 mag (AB) from 2700 to 3400 Å, before any class offset; the other ten type IIb
-    templates reach -13.2 to -16.4 mag from 2700 to 3400 Å. Its red band then dips and reaches a
+  - SN 2011fu: the template's brightest point is its first peak, two days before its phase zero,
+    at about -18.5 mag in a rest-frame band from 5500 to 7000 Å and -18.6 mag (AB) from 2700 to
+    3400 Å, before any class offset. As the model uses the templates (with the class offset of
+    -0.19 mag and the template corrections), SN 2011fu reaches -18.7 mag (AB) from 2700 to 3400 Å
+    and the other ten type IIb templates -13.2 to -16.4 mag. Its red band then dips and reaches a
     second, fainter maximum near day +18 (-18.0 mag), while the ultraviolet falls by more than 2 mag
-    within 8 days. The template begins 4 days before phase zero, so the rise to that first peak is
-    cut off.
-  - SN 2006aj: the template begins half a day before phase zero, at its ultraviolet maximum of
-    about -21.3 mag (AB) from 2000 to 2600 Å and -20.0 mag from 2700 to 3400 Å (before any class
-    offset), and fades by 1.4 to 3.5 mag in those bands within two days, so the Ic-BL bright
-    systems of the pilot summary are bright through a flash that lasts one to two rest-frame days.
+    within 8 days. The template begins 4 days before phase zero about 4 mag below its first peak
+    (-14.5 mag (AB) from 2700 to 3400 Å at its first phase) and rises to that peak within two days.
+  - SN 2006aj: the template begins half a day before phase zero at about -20.1 mag (AB) from 2000
+    to 2600 Å and -19.0 mag from 2700 to 3400 Å, reaches its ultraviolet maximum at about phase
+    zero (-21.3 and -20.0 to -20.1 mag), and two days after phase zero is 3.5 and 1.4 mag fainter
+    in those bands than at phase zero (all before any class offset), so the Ic-BL bright systems of
+    the pilot summary are bright through a flash that lasts one to two rest-frame days.
     The bright rate of the pilot summary, an upper bound that uses only the peak magnitude,
     therefore overstates what can be identified for this class in particular: identification needs
     five detections spread over at least five days, which the report's rates do apply.

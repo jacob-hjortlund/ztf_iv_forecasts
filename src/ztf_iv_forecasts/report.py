@@ -18,8 +18,10 @@ files' footers before it loads anything, then writes ``report_meta.json`` before
 with ``table_rows``, at the end. The record holds the arguments, the files read per class (name, seed,
 rows), the classes of ``conditions.SN_CLASSES`` without a file (``missing_classes``, also logged), the
 distinct ``reduce_commit`` and ``faint_margin`` of each class's files, this repository's commit and
-whether its tracked files are modified, the cuts, the chunk size and numpy's version. Only numpy,
-pandas, pyarrow and the light modules are imported, so the report runs without the simulation stack.
+whether its tracked files are modified, the cuts, the chunk size and numpy's version. Besides numpy,
+pandas and pyarrow, only the light modules are imported; they need astropy (``cosmology.py``, for the
+distance modulus) but not torch, caustics, lightcurvelynx or sncosmo, so the report runs without the
+simulation stack.
 """
 
 import argparse
