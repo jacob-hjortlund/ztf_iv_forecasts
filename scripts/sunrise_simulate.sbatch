@@ -18,9 +18,11 @@
 # that class and seed's old files); BATCH_SIZE=<n> passes --batch-size (lowers worker memory);
 # LF_MODEL=<name> passes --lf-model, the luminosity-function model of the core-collapse classes
 # (goldstein19, the default, or vincenzi21; an unknown name stops the task before anything is deleted);
-# MU_BOUNDED=1 passes --mu-bounded (the magnification-bounded sampling of source positions);
-# MU_MARGIN_MAG=<mag> passes --mu-margin-mag, the margin of the bound (default 0.5, the smallest allowed), and
-# only together with MU_BOUNDED=1 (it is ignored, with a warning, otherwise).
+# MU_BOUNDED chooses the sampling of source positions: unset or 1, the magnification-bounded sampling
+# (the default, passed as --mu-bounded); 0, the caustic sampling (--no-mu-bounded); any other value
+# stops the task at the start;
+# MU_MARGIN_MAG=<mag> passes --mu-margin-mag, the margin of the bound (default 0.5, the smallest allowed),
+# unless MU_BOUNDED=0 (it is then ignored, with a warning).
 set -euo pipefail
 
 missing=0
@@ -34,6 +36,13 @@ if [ -z "${SLURM_ARRAY_TASK_ID:-}" ]; then
     echo "error: SLURM_ARRAY_TASK_ID is unset (submit the script as an array job: sbatch --array=<seeds> ...)" >&2
     missing=1
 fi
+case "${MU_BOUNDED:-1}" in
+    0|1) ;;
+    *)
+        echo "error: MU_BOUNDED must be 1 (the magnification-bounded sampling, also when unset) or 0 (the caustic sampling), got '$MU_BOUNDED'" >&2
+        missing=1
+        ;;
+esac
 if [ "$missing" -ne 0 ]; then
     exit 2
 fi
@@ -66,13 +75,16 @@ fi
 if [ -n "${BATCH_SIZE:-}" ]; then
     extra_args+=(--batch-size "$BATCH_SIZE")
 fi
-if [ "${MU_BOUNDED:-}" = "1" ]; then
+if [ "${MU_BOUNDED:-1}" = "1" ]; then
     extra_args+=(--mu-bounded)
     if [ -n "${MU_MARGIN_MAG:-}" ]; then
         extra_args+=(--mu-margin-mag "$MU_MARGIN_MAG")
     fi
-elif [ -n "${MU_MARGIN_MAG:-}" ]; then
-    echo "warning: MU_MARGIN_MAG is ignored without MU_BOUNDED=1" >&2
+else
+    extra_args+=(--no-mu-bounded)
+    if [ -n "${MU_MARGIN_MAG:-}" ]; then
+        echo "warning: MU_MARGIN_MAG is ignored with MU_BOUNDED=0" >&2
+    fi
 fi
 
 echo "Running $SN_CLASS seed $SLURM_ARRAY_TASK_ID ($NUM_SAMPLES systems) on $(hostname) with ${SLURM_CPUS_PER_TASK:-1} CPUs"

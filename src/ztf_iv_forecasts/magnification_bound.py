@@ -1,6 +1,7 @@
 """The rules of the magnification-bounded sampling of source positions.
 
-In a magnification-bounded run (``build_setup(..., mu_bounded=True)``) the lens node draws each
+In a magnification-bounded run (the default of ``build_setup``; ``mu_bounded=False`` draws in the
+caustics instead) the lens node draws each
 system's source position uniformly where the total magnification is at least ``mu_min``, a minimum set
 from the supernova's unlensed peak magnitudes before the position is drawn:
 

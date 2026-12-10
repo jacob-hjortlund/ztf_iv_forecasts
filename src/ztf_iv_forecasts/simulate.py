@@ -136,7 +136,7 @@ def run(
     z_max=Z_MAX_DEFAULT,
     tilt_sigma=True,
     lf_model=DEFAULT_LF_MODEL,
-    mu_bounded=False,
+    mu_bounded=True,
     mu_margin_mag=MU_MARGIN_MAG,
     overwrite=False,
     progress_bar=False,
@@ -149,9 +149,9 @@ def run(
     simulation, so it records the code that ran, and written last, after the simulation succeeded.
     ``lf_model`` is the luminosity-function model of the core-collapse classes (``build_setup``); an
     unknown name raises ValueError before anything is deleted or simulated. ``mu_bounded`` selects the
-    magnification-bounded sampling of source positions and ``mu_margin_mag`` the margin of its bound
-    (``build_setup``); a margin without ``mu_bounded``, or below ``conditions.MIN_MARGIN_MAG``, raises
-    ValueError just as early.
+    magnification-bounded sampling of source positions (the default; False draws inside the caustics)
+    and ``mu_margin_mag`` the margin of its bound (``build_setup``); a margin other than the default
+    without ``mu_bounded``, or below ``conditions.MIN_MARGIN_MAG``, raises ValueError just as early.
     Returns the paths of the simulation output.
     """
     check_dustmaps()
@@ -208,15 +208,17 @@ def main(argv=None):
     parser.add_argument("--no-tilt", action="store_true")
     parser.add_argument("--lf-model", choices=LF_MODELS, default=DEFAULT_LF_MODEL,
                         help="luminosity-function model of the core-collapse classes (default: %(default)s)")
-    parser.add_argument("--mu-bounded", action="store_true",
-                        help="draw source positions where the total magnification reaches each system's bound")
+    parser.add_argument("--mu-bounded", action=argparse.BooleanOptionalAction, default=True,
+                        help="draw source positions where the total magnification reaches each system's bound "
+                             "(the default), or with --no-mu-bounded inside the caustics")
     parser.add_argument("--mu-margin-mag", type=float, default=None,
-                        help=f"margin of the bound in mag, with --mu-bounded only (default: {MU_MARGIN_MAG})")
+                        help=f"margin of the bound in mag, not with --no-mu-bounded (default: {MU_MARGIN_MAG})")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--progress", action="store_true")
     args = parser.parse_args(argv)
     if args.mu_margin_mag is not None and not args.mu_bounded:
-        parser.error("--mu-margin-mag is the margin of the magnification bound: give it with --mu-bounded")
+        parser.error("--mu-margin-mag is the margin of the magnification bound: it cannot be given with "
+                     "--no-mu-bounded")
     paths = run(
         args.sn_class,
         args.num_samples,

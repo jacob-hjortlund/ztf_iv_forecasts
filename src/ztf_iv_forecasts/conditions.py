@@ -45,11 +45,15 @@ DEFAULT_LF_MODEL = "goldstein19"
 # (reduced_io.RUN_SETTING_DEFAULTS).
 LEGACY_LF_MODEL = "vincenzi21"
 
-# How a run draws the source position of each lens system: "caustic", the default, uniformly inside
-# the caustics; "mu_bounded", uniformly where the total magnification is at least a minimum set per
-# system from the supernova's unlensed brightness (see magnification_bound.py), or inside the caustics
-# for a system whose minimum would be too low.
+# How a run draws the source position of each lens system: "caustic", uniformly inside the caustics;
+# "mu_bounded", the default (the author's choice of 10 December 2026; model.build_setup's mu_bounded),
+# uniformly where the total magnification is at least a minimum set per system from the supernova's
+# unlensed brightness (see magnification_bound.py), or inside the caustics for a system whose minimum
+# would be too low.
 SAMPLING_MODES = ("caustic", "mu_bounded")
-DEFAULT_SAMPLING = SAMPLING_MODES[0]
+# The sampling of a run whose record has no sampling: it was made before the option existed, when every
+# source position was drawn inside the caustics. This is not the default of a new run; the reduction,
+# the report and the pilot summary use it to fill in a missing key (reduced_io.RUN_SETTING_DEFAULTS).
+LEGACY_SAMPLING = "caustic"
 
 SR_PER_1000_DEG2 = 1000 * (math.pi / 180) ** 2

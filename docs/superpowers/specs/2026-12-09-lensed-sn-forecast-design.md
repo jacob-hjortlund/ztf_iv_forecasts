@@ -579,11 +579,12 @@ Five changes, A to E, asked for by the author on 10 December 2026, after the ove
 were asked for the same day, after the review of A to C. They are additions: the sections above are
 left as they were, and where an amendment supersedes one of them it says so. Each decision is marked
 **(author)** when the author made it and **(implementation)** when it was made in building the change
-(by the controller who wrote the brief, or by the builder). With the `vincenzi21` luminosity functions
-and every other option at its default, the simulation draws exactly what it drew before (the same node
-labels and order of random draws), apart from the recalibrated reddening of A; a test pins this
-against draws recorded at commit 5359725 (exactly, except the floating-point outputs of the lens solve,
-which it compares to a relative 1e-6 since they can differ in their last bits between machines).
+(by the controller who wrote the brief, or by the builder). With the `vincenzi21` luminosity functions,
+the caustic sampling and every other option at its default, the simulation draws exactly what it drew
+before (the same node labels and order of random draws), apart from the recalibrated reddening of A; a
+test pins this against draws recorded at commit 5359725 (exactly, except the floating-point outputs of
+the lens solve, which it compares to a relative 1e-6 since they can differ in their last bits between
+machines).
 
 ### A. The Milky Way reddening, recalibrated
 
@@ -656,8 +657,9 @@ to a minimum of 10 the traced contour's area agrees with independent Monte Carlo
 noise per system); at 100 and above the regions degrade. Hence the cap of 30 and the Monte Carlo area
 for the weight **(author)**.
 
-**What it does.** An option, off by default (`mu_bounded` in `build_setup`, `--mu-bounded`,
-`MU_BOUNDED=1` in the job script). Each system goes through these steps, all inside the graph, so that
+**What it does.** An option (`mu_bounded` in `build_setup`, `--mu-bounded` and `--no-mu-bounded`,
+`MU_BOUNDED` in the job script), off by default when it was added and on by default since part E.
+Each system goes through these steps, all inside the graph, so that
 the lens node's `mu_min` is known before it draws the source position:
 
 1. **Unlensed peak magnitudes** (`unlensed_peak.py`). The supernova's unlensed, observer-frame peak
@@ -845,13 +847,17 @@ systems that pass the cut **(implementation)**. Every identified rate quoted in 
 on record the value under `cuts` in `report_meta.json`; a report without the key used 1. Nothing was
 rerun for this change (the author's instruction).
 
-### E. New defaults: the Goldstein et al. functions and a margin of 0.5 mag **(author)**
+### E. New defaults: Goldstein et al. functions, bounded sampling, a 0.5 mag margin **(author)**
 
-The author asked on 10 December 2026 for two new defaults. The luminosity-function model of the
+The author asked on 10 December 2026 for three new defaults. The luminosity-function model of the
 core-collapse classes is `goldstein19` by default (`conditions.DEFAULT_LF_MODEL`; `--lf-model`, and
 `LF_MODEL` in the job script, still choose `vincenzi21`). The margin of the magnification bound is
 0.5 mag by default (`magnification_bound.MU_MARGIN_MAG`, set to the smallest margin allowed,
 `conditions.MIN_MARGIN_MAG`; `--mu-margin-mag`, and `MU_MARGIN_MAG` in the job script, still choose a
 larger one). A margin of m allows brightening shifts down to -(m - 0.5) mag, so with the default margin
-the report accepts no brightening `--class-mag-shift` on a bounded sample. This change was made without
-a test run and without a review, on the author's instruction.
+the report accepts no brightening `--class-mag-shift` on a bounded sample. Source positions are drawn
+with the magnification-bounded sampling of part C by default (`build_setup` and `simulate.run` with
+`mu_bounded=True`); `--no-mu-bounded`, and `MU_BOUNDED=0` in the job script, choose the caustic
+sampling, which gives the rate of all lensed systems and the other quantities that a bounded sample
+cannot estimate. These changes were made without a test run and without a review, on the author's
+instruction.

@@ -36,7 +36,7 @@ class SimulationSetup:
 
 
 def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NIGHTS,
-                lf_model=DEFAULT_LF_MODEL, mu_bounded=False, mu_margin_mag=MU_MARGIN_MAG) -> SimulationSetup:
+                lf_model=DEFAULT_LF_MODEL, mu_bounded=True, mu_margin_mag=MU_MARGIN_MAG) -> SimulationSetup:
     """Build the lensed model, the survey and the rest-frame window for one supernova class.
 
     The Milky Way dust is an observer-frame effect on the ``lensed`` model, so it dims the
@@ -61,7 +61,8 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
         Draw each system's source position where the total magnification is at least a minimum set
         from the supernova's unlensed peak magnitudes (node ``unlensed``) and the lens redshift (node
         ``mu_bound``), as ``magnification_bound`` describes, or inside the caustics where that minimum
-        is unset. Default: False, every source position inside the caustics.
+        is unset. Default: True (the author's choice); False draws every source position inside the
+        caustics.
     mu_margin_mag : float, optional
         The margin of the bound in magnitudes (``magnification_bound``), recorded in the settings of a
         bounded run; at least ``conditions.MIN_MARGIN_MAG``. Default: ``MU_MARGIN_MAG`` (0.5, the smallest

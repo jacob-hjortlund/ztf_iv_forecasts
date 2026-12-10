@@ -11,11 +11,17 @@ KEYS = ["source_z.redshift", "explosion.t0", "sky.ra", "sky.dec", "mw_ebv.ebv", 
 
 
 def test_classes_and_settings():
+    from ztf_iv_forecasts.magnification_bound import bound_settings
+
     assert SN_CLASSES == ("Ia", "II", "IIb", "IIn", "Ib", "Ic", "Ic-BL")
     setup = build_setup("Ia", z_max=1.2, tilt_sigma=False, n_nights=900)
     assert setup.settings == {"sn_class": "Ia", "z_min": 0.01, "z_max": 1.2, "tilt_sigma": False,
                               "n_nights": 900, "rest_window": (-25.0, 110.0), "lf_model": "goldstein19",
-                              "sampling": "caustic"}
+                              "sampling": "mu_bounded"} | bound_settings()      # the bounded sampling by default
+    caustic = build_setup("Ia", z_max=1.2, tilt_sigma=False, n_nights=900, mu_bounded=False)
+    assert caustic.settings == {"sn_class": "Ia", "z_min": 0.01, "z_max": 1.2, "tilt_sigma": False,
+                                "n_nights": 900, "rest_window": (-25.0, 110.0), "lf_model": "goldstein19",
+                                "sampling": "caustic"}
     with pytest.raises(ValueError):
         build_setup("Ibn")
 
@@ -53,7 +59,8 @@ def test_z_max_is_bounded_by_the_redshift_range_the_survey_is_built_for():
 @pytest.mark.parametrize("sn_class,extra", [("Ia", ["stretch.x1", "colour.c"]),
                                            ("IIn", ["template.template_index", "host_av.av", "mag_shift.mag_shift"])])
 def test_a_class_simulates_end_to_end(sn_class, extra):
-    setup = build_setup(sn_class, z_max=0.8, lf_model="vincenzi21")     # the model these draws were checked with
+    # The model and the sampling these draws were checked with.
+    setup = build_setup(sn_class, z_max=0.8, lf_model="vincenzi21", mu_bounded=False)
     res = simulate_lightcurves(setup.model, 3, setup.survey, rest_time_window_offset=setup.rest_window,
                                rng=np.random.default_rng(0), progress_bar=False)
     assert len(res) == 3
@@ -68,7 +75,8 @@ def test_a_class_simulates_end_to_end(sn_class, extra):
 
 @pytest.mark.slow
 def test_milky_way_dust_dims_the_summed_flux():
-    setup = build_setup("IIn", z_max=0.3, lf_model="vincenzi21")        # the model this draw was checked with
+    # The model and the sampling this draw was checked with.
+    setup = build_setup("IIn", z_max=0.3, lf_model="vincenzi21", mu_bounded=False)
     state = setup.model.sample_parameters(num_samples=1, rng_info=np.random.default_rng(5))
     assert not state["system"]["failed"]
     times = state["explosion"]["t0"] + np.array([5.0, 20.0, 40.0])
@@ -88,7 +96,7 @@ def test_milky_way_dust_dims_the_summed_flux():
 
 @pytest.mark.slow
 def test_the_model_survives_pickling_to_a_worker():
-    setup = build_setup("Ia")
+    setup = build_setup("Ia", mu_bounded=False)       # the caustic model; the bounded one has its own tests below
     clone = cloudpickle.loads(cloudpickle.dumps(setup.model))
     state = clone.sample_parameters(num_samples=2, rng_info=np.random.default_rng(1))
     assert state["system"]["area"].shape == (2,)
@@ -100,13 +108,13 @@ def test_a_bounded_setup_records_its_bound_and_wires_the_unlensed_peaks_into_the
     setup = build_setup("IIn", mu_bounded=True)
     assert setup.settings["sampling"] == "mu_bounded"
     assert {key: setup.settings[key] for key in bound_settings()} == bound_settings()
-    assert not set(bound_settings()) & set(build_setup("IIn").settings)
+    assert not set(bound_settings()) & set(build_setup("IIn", mu_bounded=False).settings)
     system = setup.model.setters["macro_magnifications"].dependency
     bound = system.setters["mu_min"].dependency
     state = bound.sample_parameters(num_samples=3, rng_info=np.random.default_rng(2))     # no lens solve
     assert {"unlensed", "mu_bound", "source", "lens_z"} <= set(state.states)
     assert np.all(np.isfinite(state["unlensed"]["peak_mag_r"]))
-    caustic = build_setup("IIn").model.setters["macro_magnifications"].dependency
+    caustic = build_setup("IIn", mu_bounded=False).model.setters["macro_magnifications"].dependency
     assert caustic.setters["mu_min"].value is None
 
 
@@ -144,7 +152,7 @@ def _bound_draws(setup, seed=4):
 
 @pytest.mark.parametrize("sn_class,options", [("Ia", {"mu_bounded": True}),
                                               ("IIn", {"mu_bounded": True, "lf_model": "goldstein19"}),
-                                              ("II", {"lf_model": "goldstein19"})])
+                                              ("II", {"lf_model": "goldstein19", "mu_bounded": False})])
 def test_a_setup_survives_the_pickles_that_carry_it_to_the_workers(sn_class, options):
     """Worker processes receive the model by the standard pickle; cloudpickle is checked as well."""
     import pickle
@@ -174,9 +182,9 @@ def test_a_bounded_setup_takes_and_records_its_margin():
 
 def test_a_margin_is_refused_without_the_bound_or_below_its_minimum():
     with pytest.raises(ValueError, match="mu_margin_mag.*mu_bounded"):
-        build_setup("Ia", mu_margin_mag=0.75)                   # it would be silently unused
+        build_setup("Ia", mu_bounded=False, mu_margin_mag=0.75)   # it would be silently unused
     with pytest.raises(ValueError, match="mu_margin_mag"):
         build_setup("Ia", mu_bounded=True, mu_margin_mag=0.4)
-    assert "mu_margin_mag" not in build_setup("Ia", mu_margin_mag=0.5).settings     # the default is no change
+    assert "mu_margin_mag" not in build_setup("Ia", mu_bounded=False, mu_margin_mag=0.5).settings  # the default
     with pytest.raises(ValueError, match="mu_margin_mag.*mu_bounded"):
-        build_setup("Ia", mu_margin_mag=1.5)                    # the old default is no longer the default
+        build_setup("Ia", mu_bounded=False, mu_margin_mag=1.5)  # the old default is no longer the default

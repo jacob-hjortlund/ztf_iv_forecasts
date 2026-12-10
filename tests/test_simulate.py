@@ -90,7 +90,8 @@ def test_a_run_uses_the_class_stream_and_writes_its_metadata_last(tmp_path, monk
 
 @pytest.mark.parametrize("bad", [{"num_samples": 0}, {"batch_size": 0}, {"num_jobs": 0}, {"z_max": 2.5},
                                  {"sn_class": "Ibn"}, {"seed": -1}, {"lf_model": "goldstein"},
-                                 {"mu_bounded": True, "mu_margin_mag": 0.3}, {"mu_margin_mag": 1.0}])
+                                 {"mu_bounded": True, "mu_margin_mag": 0.3},
+                                 {"mu_bounded": False, "mu_margin_mag": 1.0}])
 def test_a_bad_call_leaves_earlier_output_alone(tmp_path, bad):
     args = {"sn_class": "Ia", "num_samples": 2, "seed": 1, "batch_size": 1000, "num_jobs": 1, "z_max": 0.8} | bad
     stem = f"{args['sn_class']}_seed{args['seed']}"
@@ -114,7 +115,7 @@ def test_missing_dust_maps_stop_a_run_before_any_other_work(tmp_path, monkeypatc
 
 @pytest.mark.slow
 def test_a_parallel_run_writes_parts_and_metadata(tmp_path):
-    paths = run("Ia", 4, 7, tmp_path, num_jobs=2, batch_size=2, z_max=0.8)
+    paths = run("Ia", 4, 7, tmp_path, num_jobs=2, batch_size=2, z_max=0.8, mu_bounded=False)
     assert len(paths) == 2 and all(p.exists() for p in paths)
     assert sum(len(npd.read_parquet(p)) for p in paths) == 4
     meta = json.loads((tmp_path / "Ia_seed7_meta.json").read_text())
@@ -125,18 +126,18 @@ def test_a_parallel_run_writes_parts_and_metadata(tmp_path):
 
 @pytest.mark.slow
 def test_runs_are_reproducible_and_seeds_differ(tmp_path):
-    a = _params(run("Ia", 2, 11, tmp_path / "a", z_max=0.8), "system.area")
-    b = _params(run("Ia", 2, 11, tmp_path / "b", z_max=0.8), "system.area")
-    c = _params(run("Ia", 2, 12, tmp_path / "c", z_max=0.8), "system.area")
+    a = _params(run("Ia", 2, 11, tmp_path / "a", z_max=0.8, mu_bounded=False), "system.area")
+    b = _params(run("Ia", 2, 11, tmp_path / "b", z_max=0.8, mu_bounded=False), "system.area")
+    c = _params(run("Ia", 2, 12, tmp_path / "c", z_max=0.8, mu_bounded=False), "system.area")
     assert np.array_equal(a, b) and not np.array_equal(a, c)
 
 
 @pytest.mark.slow
 def test_existing_output_is_not_overwritten_silently(tmp_path):
-    run("Ia", 1, 3, tmp_path, z_max=0.8)
+    run("Ia", 1, 3, tmp_path, z_max=0.8, mu_bounded=False)
     with pytest.raises(FileExistsError):
-        run("Ia", 1, 3, tmp_path, z_max=0.8)
-    assert len(run("Ia", 1, 3, tmp_path, z_max=0.8, overwrite=True)) == 1
+        run("Ia", 1, 3, tmp_path, z_max=0.8, mu_bounded=False)
+    assert len(run("Ia", 1, 3, tmp_path, z_max=0.8, mu_bounded=False, overwrite=True)) == 1
 
 
 def test_the_command_line_rejects_an_unknown_class(tmp_path):
@@ -152,17 +153,18 @@ def test_the_command_line_passes_the_luminosity_function_model_and_the_bound(tmp
     base = ["--sn-class", "II", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path)]
     main(base)
     main([*base, "--lf-model", "vincenzi21"])
-    main([*base, "--mu-bounded"])
+    main([*base, "--no-mu-bounded"])
     main([*base, "--mu-bounded", "--mu-margin-mag", "0.75"])
     assert [call["lf_model"] for call in calls] == ["goldstein19", "vincenzi21", "goldstein19", "goldstein19"]
-    assert [call["mu_bounded"] for call in calls] == [False, False, True, True]
+    assert [call["mu_bounded"] for call in calls] == [True, True, False, True]     # bounded by default
     assert [call["mu_margin_mag"] for call in calls] == [0.5, 0.5, 0.5, 0.75]
 
 
 def test_the_command_line_refuses_a_margin_without_the_bound(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(simulate, "run", lambda *args, **kwargs: pytest.fail("run was called"))
     with pytest.raises(SystemExit) as stopped:
-        main(["--sn-class", "II", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path), "--mu-margin-mag", "0.75"])
+        main(["--sn-class", "II", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path), "--no-mu-bounded",
+              "--mu-margin-mag", "0.75"])
     assert stopped.value.code == 2 and "--mu-margin-mag" in capsys.readouterr().err
 
 
@@ -174,7 +176,7 @@ def test_a_run_records_its_luminosity_function_model_and_sampling(tmp_path, monk
     monkeypatch.setattr(simulate, "simulate_lightcurves", fake_simulate)
     monkeypatch.delenv("PYTHONPATH", raising=False)
     run("IIn", 2, 4, tmp_path, lf_model="vincenzi21", mu_bounded=True)
-    run("IIn", 2, 5, tmp_path)                                    # names no model: the default, goldstein19
+    run("IIn", 2, 5, tmp_path, mu_bounded=False)                  # names no model: the default, goldstein19
     bounded = json.loads((tmp_path / "IIn_seed4_meta.json").read_text())
     plain = json.loads((tmp_path / "IIn_seed5_meta.json").read_text())
     assert bounded["lf_model"] == "vincenzi21" and plain["lf_model"] == "goldstein19"
@@ -184,6 +186,9 @@ def test_a_run_records_its_luminosity_function_model_and_sampling(tmp_path, monk
     assert "mu_cap" not in plain
     run("IIn", 2, 6, tmp_path, mu_bounded=True, mu_margin_mag=0.75)
     assert json.loads((tmp_path / "IIn_seed6_meta.json").read_text())["mu_margin_mag"] == 0.75
+    run("IIn", 2, 7, tmp_path)                                    # names no sampling: bounded, margin 0.5
+    default = json.loads((tmp_path / "IIn_seed7_meta.json").read_text())
+    assert default["sampling"] == "mu_bounded" and default["mu_margin_mag"] == 0.5
 
 
 def test_a_runs_files_are_matched_by_exact_name(tmp_path):
@@ -202,10 +207,10 @@ def test_a_runs_files_are_matched_by_exact_name(tmp_path):
 
 @pytest.mark.slow
 def test_overwriting_one_seed_leaves_other_seeds_alone(tmp_path):
-    run("Ia", 1, 10, tmp_path, z_max=0.8)
+    run("Ia", 1, 10, tmp_path, z_max=0.8, mu_bounded=False)
     before = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
-    run("Ia", 1, 1, tmp_path, z_max=0.8)                    # seed 10's files must not block seed 1
-    run("Ia", 1, 1, tmp_path, z_max=0.8, overwrite=True)    # nor be deleted by it
+    run("Ia", 1, 1, tmp_path, z_max=0.8, mu_bounded=False)                    # seed 10's files must not block seed 1
+    run("Ia", 1, 1, tmp_path, z_max=0.8, mu_bounded=False, overwrite=True)    # nor be deleted by it
     assert {name: (tmp_path / name).stat().st_mtime_ns for name in before} == before
 
 
@@ -236,7 +241,7 @@ def test_the_job_script_passes_the_luminosity_function_model(tmp_path):
     simulate_call, reduce_call = _run_job_script(tmp_path)
     assert "-m ztf_iv_forecasts.simulate --sn-class IIn" in simulate_call and "--lf-model goldstein19" in simulate_call
     assert "-m ztf_iv_forecasts.reduce" in reduce_call
-    assert "--mu-bounded" not in simulate_call
+    assert "--mu-bounded" in simulate_call and "--no-mu-bounded" not in simulate_call     # bounded by default
     simulate_call, _ = _run_job_script(tmp_path, LF_MODEL="vincenzi21")
     assert "--lf-model vincenzi21" in simulate_call
 
@@ -245,12 +250,22 @@ def test_the_job_script_passes_the_magnification_bound_when_asked(tmp_path):
     simulate_call, _ = _run_job_script(tmp_path, MU_BOUNDED="1")
     assert simulate_call.endswith("--mu-bounded") or "--mu-bounded " in simulate_call
     simulate_call, _ = _run_job_script(tmp_path, MU_BOUNDED="0")
-    assert "--mu-bounded" not in simulate_call
+    assert "--no-mu-bounded" in simulate_call and " --mu-bounded" not in simulate_call
     assert "--mu-margin-mag" not in _run_job_script(tmp_path, MU_BOUNDED="1")[0]
+
+
+@pytest.mark.parametrize("value", ["yes", "2", "true"])
+def test_the_job_script_stops_on_a_bad_value_of_the_sampling_variable(tmp_path, value):
+    with pytest.raises(subprocess.CalledProcessError) as stopped:
+        _run_job_script(tmp_path, MU_BOUNDED=value)
+    assert stopped.value.returncode == 2 and b"MU_BOUNDED" in stopped.value.stderr
+    assert not (tmp_path / "calls.txt").exists()                     # python was never called
 
 
 def test_the_job_script_passes_the_margin_only_with_the_bound(tmp_path):
     simulate_call, _ = _run_job_script(tmp_path, MU_BOUNDED="1", MU_MARGIN_MAG="0.75")
     assert "--mu-bounded" in simulate_call and "--mu-margin-mag 0.75" in simulate_call
-    simulate_call, _ = _run_job_script(tmp_path, MU_MARGIN_MAG="0.75")
-    assert "--mu-margin-mag" not in simulate_call and "--mu-bounded" not in simulate_call
+    simulate_call, _ = _run_job_script(tmp_path, MU_MARGIN_MAG="0.75")                # bounded by default
+    assert "--mu-bounded" in simulate_call and "--mu-margin-mag 0.75" in simulate_call
+    simulate_call, _ = _run_job_script(tmp_path, MU_BOUNDED="0", MU_MARGIN_MAG="0.75")
+    assert "--mu-margin-mag" not in simulate_call and "--no-mu-bounded" in simulate_call

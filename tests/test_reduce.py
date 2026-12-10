@@ -45,7 +45,7 @@ def test_peak_mags_and_the_faint_cut():
 
 @pytest.mark.slow
 def test_a_run_reduces_to_one_row_per_system(tmp_path):
-    run("Ia", 6, 5, tmp_path, num_jobs=2, batch_size=3, z_max=0.6)
+    run("Ia", 6, 5, tmp_path, num_jobs=2, batch_size=3, z_max=0.6, mu_bounded=False)   # every system multiply imaged
     df = rd.load_reduced([rd.reduce_run(tmp_path, "Ia", 5)])
     assert len(df) == 6 and df["sample_id"].tolist() == list(range(6))
     assert (df["sn_class"] == "Ia").all() and (df["seed"] == 5).all()
@@ -74,7 +74,7 @@ def test_a_failed_system_goes_through_the_whole_chain(tmp_path, monkeypatch):
         return original(self, lens, values, rng, device, system_index)
 
     monkeypatch.setattr(CausticsStrongLensSystem, "_solve_system", flaky)
-    run("Ia", 3, 2, tmp_path, num_jobs=1, z_max=0.8)
+    run("Ia", 3, 2, tmp_path, num_jobs=1, z_max=0.8, mu_bounded=False)
     df = rd.load_reduced([rd.reduce_run(tmp_path, "Ia", 2)])
     assert len(df) == 3 and df["failed"].tolist() == [False, True, False]
     failed = df.iloc[1]

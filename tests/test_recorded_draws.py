@@ -90,7 +90,8 @@ def test_a_source_draws_what_it_drew_at_5359725(sn_class):
 @pytest.mark.parametrize("sn_class", SN_CLASSES)
 def test_the_lensed_model_draws_what_it_drew_at_5359725_but_for_the_reddening(sn_class):
     index = SN_CLASSES.index(sn_class)
-    model = build_setup(sn_class, lf_model="vincenzi21").model      # the only model when the record was made
+    # The only model and the only sampling when the record was made.
+    model = build_setup(sn_class, lf_model="vincenzi21", mu_bounded=False).model
     state = model.sample_parameters(num_samples=2, rng_info=np.random.default_rng([200, index]))
     _assert_same_draws(_flattened(state), RECORD["classes"][sn_class]["model"], RECALIBRATED, solver_keys(model))
 

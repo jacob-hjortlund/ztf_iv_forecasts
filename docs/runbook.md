@@ -200,10 +200,10 @@ Repeat with `--array=1-50` and `SN_CLASS=II` and so on. A missing variable or du
 the task at the start with a message naming it.
 
 Three optional variables choose what is simulated; unset, each leaves its default (the
-`goldstein19` model, the caustic sampling and, with the bounded sampling, a margin of 0.5 mag). With
-`LF_MODEL=vincenzi21` and the caustic sampling a seed draws what it drew before the variables existed,
-apart from the Milky Way reddening, which was recalibrated in the same change (section 1): a seed's
-E(B-V) values are now 0.86 times those of an earlier run.
+`goldstein19` model, and the magnification-bounded sampling with a margin of 0.5 mag). With
+`LF_MODEL=vincenzi21` and `MU_BOUNDED=0` (the caustic sampling) a seed draws what it drew before the
+variables existed, apart from the Milky Way reddening, which was recalibrated in the same change
+(section 1): a seed's E(B-V) values are now 0.86 times those of an earlier run.
 
 - `LF_MODEL=<name>` passes `--lf-model`: the luminosity-function model of the core-collapse classes.
   `vincenzi21` calibrates each class to the Li et al. 2011 functions in Bessell R after host dust, as
@@ -213,21 +213,24 @@ E(B-V) values are now 0.86 times those of an earlier run.
   Ic and Ic-BL from Ib/c), scales the drawn template so that its own B-band peak equals it, and
   applies the host dust on top. SN Ia ignores it (but records it). An unknown name stops the task
   before anything is deleted.
-- `MU_BOUNDED=1` passes `--mu-bounded`: the magnification-bounded sampling of source positions
-  (design, "Amendments of 2026-12-10"). Each system's lens node draws the source where the total
-  magnification is at least `mu_min`, set from the supernova's unlensed peak magnitudes and the lens
-  redshift so that no system the deepest strategy could identify is left out (with a margin of
-  0.5 mag by default, capped at 30), and weights it by the Monte Carlo area of that region; a system
-  whose `mu_min` would be below 3 is drawn inside the caustics as usual.
-- `MU_MARGIN_MAG=<mag>` passes `--mu-margin-mag`, the margin of the bound, and only together with
-  `MU_BOUNDED=1` (without it the script ignores the variable with a warning, and the command line
-  refuses the option). See "The margin of the bound" below.
+- `MU_BOUNDED` chooses the sampling of source positions. Unset or `1` (passed as `--mu-bounded`):
+  the magnification-bounded sampling, the default (design, "Amendments of 2026-12-10"). Each system's
+  lens node draws the source where the total magnification is at least `mu_min`, set from the
+  supernova's unlensed peak magnitudes and the lens redshift so that no system the deepest strategy
+  could identify is left out (with a margin of 0.5 mag by default, capped at 30), and weights it by
+  the Monte Carlo area of that region; a system whose `mu_min` would be below 3 is drawn inside the
+  caustics as usual. `0` (passed as `--no-mu-bounded`): the caustic sampling, every source position
+  drawn inside the caustics. Any other value stops the task at the start.
+- `MU_MARGIN_MAG=<mag>` passes `--mu-margin-mag`, the margin of the bound, unless `MU_BOUNDED=0` (then
+  the script ignores the variable with a warning, and the command line refuses the option with
+  `--no-mu-bounded`). See "The margin of the bound" below.
 
-For example, a magnification-bounded core-collapse array with the Goldstein et al. functions:
+For example, a core-collapse array with the caustic sampling and the Vincenzi et al. calibration,
+neither of which is a default:
 
 ```bash
 sbatch --array=1-50 \
-    --export=ALL,SN_CLASS=IIn,NUM_SAMPLES=<n>,OUT_DIR=<scratch>/ztf_iv/runs,REPO_DIR=$PWD,ENV_NAME=<env>,LF_MODEL=goldstein19,MU_BOUNDED=1 \
+    --export=ALL,SN_CLASS=IIn,NUM_SAMPLES=<n>,OUT_DIR=<scratch>/ztf_iv/runs,REPO_DIR=$PWD,ENV_NAME=<env>,LF_MODEL=vincenzi21,MU_BOUNDED=0 \
     scripts/sunrise_simulate.sbatch
 ```
 
@@ -235,15 +238,17 @@ Keep each class's settings the same over all its seeds: the report and the pilot
 class whose reduced tables mix two luminosity-function models or two sampling modes (section 7).
 Different classes may use different settings.
 
-**When to use the magnification-bounded sampling.** The systems a survey can identify are rare,
-highly magnified ones: in the default mode only 4.7% of the pilot's draws had a total magnification
-above 10, so a few drawn systems carry most of each rate (`docs/pilot/pilot-summary.md`, "Reading").
-The bounded sampling spends the draws on those positions instead, and is meant for production runs
-whose purpose is the identified rates of the report. What it gives up: the sample holds no source
-positions of low magnification, so the rates of all lensed and of all kept systems, their effective
-sample sizes, the tilted-versus-plain comparison and the magnification-marginalised cross-check of
-the pilot summary are not defined for it (the summary writes them as `n/a`). The bright rate, its
-effective sample size, the largest share and the convergence tables stay. A bounded sample is valid
+**The magnification-bounded sampling, the default, and when to use the caustic one.** The systems a
+survey can identify are rare, highly magnified ones: in the caustic sampling only 4.7% of the pilot's
+draws had a total magnification above 10, so a few drawn systems carry most of each rate
+(`docs/pilot/pilot-summary.md`, "Reading"). The bounded sampling spends the draws on those positions
+instead, and is the default, for runs whose purpose is the identified rates of the report. What it
+gives up: the sample holds no source positions of low magnification, so the rates of all lensed and
+of all kept systems, their effective sample sizes, the tilted-versus-plain comparison and the
+magnification-marginalised cross-check of the pilot summary are not defined for it (the summary
+writes them as `n/a`). The bright rate, its effective sample size, the largest share and the
+convergence tables stay. A run that needs those quantities uses the caustic sampling
+(`--no-mu-bounded`, `MU_BOUNDED=0` in the job script), which gives them. A bounded sample is valid
 only for what it was bounded for: the report refuses a cut on the absolute magnitude fainter than the
 bound's `m_cut`, a brightening `--class-mag-shift` that leaves less than 0.5 mag of the bound's
 margin, and a deepest stacked depth deeper, in some filter, than the one the bound was drawn for
