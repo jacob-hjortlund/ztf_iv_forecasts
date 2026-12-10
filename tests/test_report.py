@@ -454,7 +454,7 @@ def test_the_command_writes_its_record_before_evaluating_and_completes_it_after(
     assert after["reductions"] == {"IIn": {"reduce_commit": [None], "faint_margin": [None]},
                                    "Ia": {"reduce_commit": ["abc", "def"], "faint_margin": [1.5]}}
     assert after["cuts"] == {"snr": 5.0, "min_detections": 5, "min_filters": 2, "min_span_days": 5.0,
-                             "m_cut": -20.5, "spec_s": 4.5, "spec_m0": 19.5}
+                             "m_cut": -20.5, "min_brighter_than_cut": 3, "spec_s": 4.5, "spec_m0": 19.5}
     assert after["numpy_version"] == np.__version__
     assert isinstance(after["dirty"], bool) and len(after["commit"]) == 40
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]

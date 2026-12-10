@@ -20,11 +20,23 @@ SPAN_TOLERANCE_DAYS = 1e-6
 
 @dataclass(frozen=True)
 class Cuts:
+    """The detection and identification cuts, and the spectroscopic selection.
+
+    An epoch is a detection when flux / sigma > ``snr``. A system is identified at the first detection
+    at which the detections so far number at least ``min_detections``, cover at least ``min_filters``
+    filters, span at least ``min_span_days`` days and include at least ``min_brighter_than_cut``
+    detections brighter than ``m_cut`` at the lens distance modulus (measured magnitude minus the lens
+    distance modulus below ``m_cut``, in any filter). ``min_brighter_than_cut`` is 3 by default (the
+    author's choice of 10 December 2026); 1 is the rule before it existed, and 0 switches the
+    magnitude requirement off. ``spec_s`` and ``spec_m0`` set the spectroscopic efficiency (``eps_spec``).
+    """
+
     snr: float = 5.0
     min_detections: int = 5
     min_filters: int = 2
     min_span_days: float = 5.0
     m_cut: float = M_CUT
+    min_brighter_than_cut: int = 3
     spec_s: float = 4.5
     spec_m0: float = 19.5
 
@@ -35,15 +47,16 @@ def identify_one(times, flux, sigma, distmod_lens, cuts=Cuts()) -> tuple[float, 
     The reference implementation: a plain loop over the epochs in time order. An epoch is a
     detection when its flux and sigma are finite and flux / sigma > cuts.snr. The system is
     identified at the first detection at which the detections so far number at least
-    min_detections, cover at least min_filters filters, span at least min_span_days and include
-    one brighter than m_cut at the lens distance modulus. t_identify is NaN if that never
-    happens; m_peak_obs is the brightest magnitude over all detections, inf if there is none.
+    min_detections, cover at least min_filters filters, span at least min_span_days and include at
+    least min_brighter_than_cut brighter than m_cut at the lens distance modulus (0 asks for none).
+    t_identify is NaN if that never happens; m_peak_obs is the brightest magnitude over all
+    detections, inf if there is none.
     """
     times = np.asarray(times, dtype=float).ravel()
     flux = np.asarray(flux, dtype=float).ravel()
     sigma = np.asarray(sigma, dtype=float).ravel()
     mag = flux_to_mag(flux)
-    n_detections, filters, t_first, bright = 0, set(), None, False
+    n_detections, filters, t_first, n_bright = 0, set(), None, 0
     t_identify, m_peak = math.nan, math.inf
     for epoch in range(flux.size):
         f, s = flux[epoch], sigma[epoch]
@@ -53,14 +66,14 @@ def identify_one(times, flux, sigma, distmod_lens, cuts=Cuts()) -> tuple[float, 
         filters.add(epoch % N_FILTERS)
         if t_first is None:
             t_first = times[epoch]
-        bright = bright or mag[epoch] - distmod_lens < cuts.m_cut
+        n_bright += bool(mag[epoch] - distmod_lens < cuts.m_cut)
         m_peak = min(m_peak, mag[epoch])
         if (
             math.isnan(t_identify)
             and n_detections >= cuts.min_detections
             and len(filters) >= cuts.min_filters
             and times[epoch] - t_first >= cuts.min_span_days - SPAN_TOLERANCE_DAYS
-            and bright
+            and n_bright >= cuts.min_brighter_than_cut
         ):
             t_identify = times[epoch]
     return float(t_identify), float(m_peak)
@@ -76,9 +89,11 @@ def identify_batch(times, flux, sigma, distmod_lens, cuts=Cuts()) -> tuple[np.nd
 
     `flux` and `sigma` have shape (S, E, 3), `times` (S, E, 3) or (E, 3) and `distmod_lens` (S,).
     S = 0 gives empty results, and E = 0 leaves every system unidentified with no detection.
-    The count, filter and brightness conditions only ever turn from false to true as detections
-    accumulate, so each is found as the first epoch from which it holds; the system is identified
-    at the first detection at or after all three whose span from the first detection is long enough.
+    The count, filter and brightness conditions (at least min_detections detections, min_filters
+    filters and min_brighter_than_cut detections brighter than m_cut so far) only ever turn from false
+    to true as detections accumulate, so each is found as the first epoch from which it holds; the
+    system is identified at the first detection at or after all three whose span from the first
+    detection is long enough.
     """
     flux = np.asarray(flux, dtype=float)
     shape = flux.shape
@@ -99,7 +114,7 @@ def identify_batch(times, flux, sigma, distmod_lens, cuts=Cuts()) -> tuple[np.nd
     mag[detected] = flux_to_mag(flux[detected])
     m_peak = mag.min(axis=1)
     mag -= distmod_lens  # the absolute magnitude at the lens redshift; inf where not detected
-    from_bright = _first(mag < cuts.m_cut)
+    from_bright = _first(np.cumsum(mag < cuts.m_cut, axis=1, dtype=np.int32) >= cuts.min_brighter_than_cut)
     del mag
 
     from_count = _first(np.cumsum(detected, axis=1, dtype=np.int32) >= cuts.min_detections)

@@ -12,7 +12,7 @@ from ztf_iv_forecasts.conditions import (
     ZERO_POINT,
 )
 from ztf_iv_forecasts.cosmology import distmod
-from ztf_iv_forecasts.identify import identify_one
+from ztf_iv_forecasts.identify import Cuts, identify_one
 from ztf_iv_forecasts.noise import mag_to_flux
 from ztf_iv_forecasts.rates import (
     ReducedSample,
@@ -258,9 +258,9 @@ def test_systems_are_evaluated_five_hundred_at_a_time_by_default():
     assert rate_spec[0] == rate_spec[1] != rate_spec[2]          # the chunks fix the order of the draws
 
 
-def _replay(sample, strategy, rng, n_realisations, mag_shift, chunk_size):
+def _replay(sample, strategy, rng, n_realisations, mag_shift, chunk_size, cuts):
     """evaluate_strategy written out again: the same draws, the plain reference identify_one per system and
-    realisation, the noise and the observing rule from their definitions, and textbook estimators."""
+    realisation with `cuts`, the noise and the observing rule from their definitions, and textbook estimators."""
     depth = np.array([DEPTH_5SIGMA[f] for f in FILTERS])
     zero_point = np.array([ZERO_POINT[f] for f in FILTERS])
     sky, per_electron = 10 ** (-0.4 * (depth - AB_ZP_NJY)) / 5.0, 10 ** (-0.4 * (zero_point - AB_ZP_NJY)) / GAIN
@@ -282,7 +282,7 @@ def _replay(sample, strategy, rng, n_realisations, mag_shift, chunk_size):
                 for k in range(3):
                     unseen = (nights - phase[j] - offsets[k]) % strategy.cadence[k] != 0
                     flux[unseen, k] = sigma[unseen, k] = np.nan
-                t_identify, m_peak = identify_one(nights[:, None] + fraction, flux, sigma, sample.distmod_lens[i])
+                t_identify, m_peak = identify_one(nights[:, None] + fraction, flux, sigma, sample.distmod_lens[i], cuts)
                 if np.isfinite(t_identify):
                     identified[i] += 1
                     spectroscopic[i] += 1.0 / (1.0 + np.exp(4.5 * (m_peak - 19.5)))
@@ -322,11 +322,15 @@ def test_evaluate_strategy_agrees_with_a_brute_force_replay_on_the_reference_ide
     rows += [{"sn_class": "Ia", "kept": False, "weight": 1.0, "night0": -1, "flux_g": [], "flux_r": [], "flux_i": [],
               "t_peak": 60310.0, "z_lens": 0.3}] * 25
     sample = ReducedSample.from_frame(pd.DataFrame(rows))
+    # One detection brighter than the cut (the rule before min_brighter_than_cut existed): the case was built for
+    # it, and with it identification is neither rare nor certain, which the checks below need; the test is about
+    # the agreement of the two implementations, which every value of the field must give.
+    cuts = Cuts(min_brighter_than_cut=1)
     for strategy, seed, n_realisations, shift, chunk in ((Strategy((3, 3, 3), (1, 1, 1), False), 1, 3, 0.0, 500),
                                                          (Strategy((2, 3, 1), (1.5, 1, 2), True), 2, 2, 0.3, 16)):
         got = evaluate_strategy(sample, strategy, np.random.default_rng(seed), n_realisations=n_realisations,
-                                mag_shift=shift, chunk_size=chunk)
-        want = _replay(sample, strategy, np.random.default_rng(seed), n_realisations, shift, chunk)
+                                mag_shift=shift, chunk_size=chunk, cuts=cuts)
+        want = _replay(sample, strategy, np.random.default_rng(seed), n_realisations, shift, chunk, cuts)
         assert want["n_identified"] >= 10 and want["partly"] >= 2      # the case is not trivial
         assert 0.05 < want["rate_spec"] / want["rate"] < 0.95
         for name, value in want.items():
