@@ -1,10 +1,14 @@
 import json
+import os
+import subprocess
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
+from ztf_iv_forecasts.conditions import SN_CLASSES
 from ztf_iv_forecasts.noise import mag_to_flux
 from ztf_iv_forecasts.rates import ReducedSample, evaluate_strategy
 from ztf_iv_forecasts.report import build_table, load_samples, main
@@ -32,6 +36,91 @@ def reduced(tmp_path):
 
 SLICES = {"test": [Strategy((1, 1, 1), (1, 1, 1), False), Strategy((3, 3, 3), (1, 1, 1), True)]}
 SR = 0.3046174
+
+
+def _write_noisy(path, sn_class, seed, n, rng, *, filters=("g", "r", "i")):
+    """`n` kept systems near the detection threshold and peaking on different nights, and as many rows not
+    kept, so that every rate and lead time depends on the random draws. Filters left out have no epochs."""
+    rows = []
+    for i in range(n):
+        offset, peak_night, peak_mag = int(rng.integers(0, 10)), rng.uniform(4.0, 30.0), rng.uniform(20.1, 20.8)
+        mags = peak_mag + 0.01 * (np.arange(40) - peak_night) ** 2
+        flux = mag_to_flux(mags).tolist()
+        curves = {f"flux_{f}": flux if f in filters else [np.nan] * 40 for f in "gri"}
+        rows.append({"sn_class": sn_class, "seed": seed, "sample_id": i, "kept": True,
+                     "weight": rng.exponential(1.0), "night0": 60300 + offset, **curves,
+                     "t_peak": 60300.0 + offset + peak_night, "z_lens": 0.3})
+    for i in range(n, 2 * n):
+        rows.append({"sn_class": sn_class, "seed": seed, "sample_id": i, "kept": False, "weight": 1.0,
+                     "night0": -1, "flux_g": [], "flux_r": [], "flux_i": [], "t_peak": 60310.0, "z_lens": 0.3})
+    pd.DataFrame(rows).to_parquet(path / f"{sn_class}_seed{seed}_reduced.parquet")
+
+
+@pytest.fixture
+def noisy(tmp_path):
+    rng = np.random.default_rng(42)
+    _write_noisy(tmp_path, "Ia", 1, 30, rng)
+    _write_noisy(tmp_path, "IIn", 1, 30, rng)
+    return tmp_path
+
+
+def _rows_of(table, strategy, sn_class):
+    rows = table[(table["label"] == strategy.label()) & (table["sn_class"] == sn_class)]
+    return rows.drop(columns="slice").reset_index(drop=True)
+
+
+def test_a_row_does_not_depend_on_the_strategies_classes_or_threads_it_is_evaluated_with(noisy):
+    samples = load_samples(noisy)
+    a, b, c = Strategy((2, 2, 2), (1, 1, 1), True), Strategy((1, 2, 3), (2, 1, 1), False), Strategy((4, 4, 4), (2, 2, 2), False)
+    alone = build_table(samples, {"x": [b]}, seed=4)
+    crowd = build_table(samples, {"x": [a, b, c]}, seed=4, num_jobs=3)
+    reordered = build_table(samples, {"y": [c, a], "x": [b]}, seed=4)
+    fewer = build_table({"Ia": samples["Ia"]}, {"x": [c, b]}, seed=4, num_jobs=2)
+    assert 0.0 < _rows_of(alone, b, "Ia").loc[0, "rate"]                     # the case is not empty
+    for sn_class in ("Ia", "IIn", "all"):
+        for other in (crowd, reordered):
+            pd.testing.assert_frame_equal(_rows_of(other, b, sn_class), _rows_of(alone, b, sn_class))
+    pd.testing.assert_frame_equal(_rows_of(fewer, b, "Ia"), _rows_of(alone, b, "Ia"))
+
+
+def test_strategies_that_differ_only_in_a_filter_without_epochs_give_identical_results(tmp_path):
+    _write_noisy(tmp_path, "Ia", 1, 30, np.random.default_rng(3), filters=("g", "r"))
+    samples = load_samples(tmp_path)
+    a, b = Strategy((2, 2, 1), (1, 1, 1), False), Strategy((2, 2, 5), (1, 1, 3), False)
+    table = build_table(samples, {"x": [a, b]}, seed=9)
+    cols = ["rate", "rate_se", "rate_spec", "rate_spec_se", "rate_before_peak", "rate_before_peak_se", "ess",
+            "dt_q16", "dt_q50", "dt_q84", "dt_q16_se", "dt_q50_se", "dt_q84_se"]
+    for sn_class in ("Ia", "all"):
+        ra, rb = _rows_of(table, a, sn_class), _rows_of(table, b, sn_class)
+        assert 0.0 < ra.loc[0, "rate_before_peak"] < ra.loc[0, "rate"]
+        pd.testing.assert_frame_equal(ra[cols], rb[cols])
+
+
+def test_a_class_outside_the_known_classes_is_refused(tmp_path):
+    _write(tmp_path, "Iax", 1, [15.0], [1.0])
+    with pytest.raises(ValueError, match="Iax"):
+        build_table(load_samples(tmp_path), SLICES, seed=1)
+
+
+def test_the_report_script_runs_from_any_directory_with_a_number_of_realisations(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    log = tmp_path / "calls.txt"
+    stub = tmp_path / "python"
+    stub.write_text(f'#!/bin/sh\necho "$PYTHONPATH $*" >> {log}\n')
+    stub.chmod(0o755)
+    env = os.environ | {"PY": str(stub), "N_REALISATIONS": "7"}
+    subprocess.run(["bash", str(root / "scripts" / "run_report.sh"), "in", "out", "3"], cwd=tmp_path, env=env,
+                   check=True)
+    report, *figures = log.read_text().splitlines()
+    assert report.split()[0] == str(root / "src")
+    assert "-m ztf_iv_forecasts.report --reduced in --out out" in report and "--num-jobs 3" in report
+    assert "--n-realisations 7" in report
+    assert all("-m ztf_iv_forecasts.figures --table out/strategy_table.parquet --out out/figures" in f
+               for f in figures)
+    log.unlink()
+    del env["N_REALISATIONS"]
+    subprocess.run(["bash", str(root / "scripts" / "run_report.sh"), "in", "out"], cwd=tmp_path, env=env, check=True)
+    assert "--n-realisations 4" in log.read_text().splitlines()[0]
 
 
 def test_seeds_are_concatenated_per_class(reduced):
@@ -134,9 +223,8 @@ def test_each_class_row_is_evaluate_strategy_with_its_documented_generator(reduc
     samples = load_samples(reduced)
     table = build_table(samples, SLICES, seed=5)
     strategy = SLICES["test"][1]
-    # The second distinct strategy's generator, and its child for Ia, the second class by name.
-    child = np.random.SeedSequence(5).spawn(2)[1].spawn(len(samples) + 1)[1]
-    expected = evaluate_strategy(samples["Ia"], strategy, np.random.default_rng(child))
+    # The class's generator, the same for every strategy: keyed on the seed and the class's place in SN_CLASSES.
+    expected = evaluate_strategy(samples["Ia"], strategy, np.random.default_rng([5, SN_CLASSES.index("Ia")]))
     row = table[(table["label"] == strategy.label()) & (table["sn_class"] == "Ia")].iloc[0]
     cols = ["rate", "rate_before_peak", "dt_q16", "dt_q50", "dt_q84", "dt_q16_se", "dt_q50_se", "dt_q84_se"]
     np.testing.assert_array_equal(row[cols].to_numpy(dtype=float), [getattr(expected, c) for c in cols])

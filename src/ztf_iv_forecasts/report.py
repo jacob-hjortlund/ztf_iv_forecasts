@@ -3,9 +3,9 @@ the classes summed.
 
 ``load_samples`` reads a directory of reduced tables (``<class>_seed<n>_reduced.parquet``, see
 ``reduce.py``) into one ``ReducedSample`` per class, with all the rows of all its seeds.
-``build_table`` evaluates each distinct strategy once per class with ``evaluate_strategy`` and gives
-one row per slice, strategy and class: the slice's name and every field of ``StrategyResult`` except
-its three Δt_disc arrays. Each strategy also gets a row with ``sn_class == "all"``: its rates and
+``build_table`` evaluates each distinct strategy once per class with ``evaluate_strategy``, every
+strategy of a class with the same random stream, and gives one row per slice, strategy and class: the
+slice's name and every field of ``StrategyResult`` except its three Δt_disc arrays. Each strategy also gets a row with ``sn_class == "all"``: its rates and
 yields are the sums over the classes and their errors the roots of the summed squares, ``ess`` is
 NaN, and its Δt_disc quantiles and their bootstrap errors come from the Δt_disc values of all the
 classes together, resampled by system.
@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
+from ztf_iv_forecasts.conditions import SN_CLASSES
 from ztf_iv_forecasts.rates import (
     DT_QUANTILES,
     ReducedSample,
@@ -137,20 +138,26 @@ def _sum_over_classes(results, kept_counts, rng) -> dict:
     return row
 
 
-def _evaluate(strategy, seed_sequence, samples, classes, n_realisations, mag_shifts) -> list[dict]:
-    """The rows of one strategy: one per class, in the order of `classes`, then their sum.
+def _class_rng(seed, sn_class) -> np.random.Generator:
+    """The generator of `sn_class`, created afresh for every strategy (see ``build_table``)."""
+    return np.random.default_rng([seed, SN_CLASSES.index(sn_class)])
 
-    Each class's generator is a child of `seed_sequence`, and the bootstrap of the sum uses one more.
-    """
-    *class_seeds, sum_seed = seed_sequence.spawn(len(classes) + 1)
+
+def _sum_rng(seed) -> np.random.Generator:
+    """The generator of the bootstrap of the ``"all"`` row, created afresh for every strategy."""
+    return np.random.default_rng([seed, len(SN_CLASSES)])
+
+
+def _evaluate(strategy, seed, samples, classes, n_realisations, mag_shifts) -> list[dict]:
+    """The rows of one strategy: one per class, in the order of `classes`, then their sum."""
     results = [
-        evaluate_strategy(samples[sn_class], strategy, np.random.default_rng(class_seed),
+        evaluate_strategy(samples[sn_class], strategy, _class_rng(seed, sn_class),
                           n_realisations=n_realisations, mag_shift=mag_shifts.get(sn_class, 0.0))
-        for sn_class, class_seed in zip(classes, class_seeds)
+        for sn_class in classes
     ]
     kept_counts = [len(samples[sn_class].weight) for sn_class in classes]
     rows = [_row(result) for result in results]
-    rows.append(_sum_over_classes(results, kept_counts, np.random.default_rng(sum_seed)))
+    rows.append(_sum_over_classes(results, kept_counts, _sum_rng(seed)))
     logger.info("evaluated %s", strategy.label())
     return rows
 
@@ -159,19 +166,26 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     """One row per slice, strategy and class, and per slice and strategy a row for the classes summed.
 
     `slices` maps a slice name to its list of strategies. A strategy in several slices is evaluated
-    once and gives the same rows in each. Each distinct strategy, in order of first appearance, gets
-    a child of ``SeedSequence(seed)`` and each class (in order of class name) a child of that, so the
-    table does not depend on `num_jobs`, the number of threads evaluating strategies; the threads
-    share the samples. `class_mag_shift` maps a class to the ``mag_shift`` of ``evaluate_strategy``.
+    once and gives the same rows in each. Every strategy is evaluated on a class with the same random
+    stream, ``default_rng([seed, SN_CLASSES.index(sn_class)])`` created afresh for each (common random
+    numbers): a system gets the same phase and the same standard-normal noise draws under every
+    strategy, so differences between strategies are smooth, and a row depends neither on the other
+    strategies or classes in the table nor on `num_jobs`, the number of threads evaluating
+    strategies (the threads share the samples). The bootstrap of the ``"all"`` row uses
+    ``default_rng([seed, len(SN_CLASSES)])``, also afresh for each strategy. `class_mag_shift` maps a
+    class to the ``mag_shift`` of ``evaluate_strategy``.
 
     Raises
     ------
     ValueError
-        If `samples` is empty, `num_jobs` is less than 1 or `class_mag_shift` names a class that has
-        no sample.
+        If `samples` is empty or holds a class that is not in ``conditions.SN_CLASSES``, `num_jobs` is
+        less than 1 or `class_mag_shift` names a class that has no sample.
     """
     if not samples:
         raise ValueError("no samples to evaluate")
+    unknown = sorted(set(samples) - set(SN_CLASSES))
+    if unknown:
+        raise ValueError(f"classes that are not in conditions.SN_CLASSES {SN_CLASSES}: {unknown}")
     if num_jobs < 1:
         raise ValueError(f"num_jobs must be at least 1, got {num_jobs}")
     mag_shifts = dict(class_mag_shift or {})
@@ -180,16 +194,15 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
         raise ValueError(f"class_mag_shift names classes without a sample: {missing} (the classes: {sorted(samples)})")
     classes = sorted(samples)
     strategies = list(dict.fromkeys(s for members in slices.values() for s in members))
-    seed_sequences = np.random.SeedSequence(seed).spawn(len(strategies))
 
-    def evaluate(strategy, seed_sequence):
-        return _evaluate(strategy, seed_sequence, samples, classes, n_realisations, mag_shifts)
+    def evaluate(strategy):
+        return _evaluate(strategy, seed, samples, classes, n_realisations, mag_shifts)
 
     if num_jobs > 1:
         with ThreadPoolExecutor(max_workers=num_jobs) as pool:
-            rows = list(pool.map(evaluate, strategies, seed_sequences))
+            rows = list(pool.map(evaluate, strategies))
     else:
-        rows = list(map(evaluate, strategies, seed_sequences))
+        rows = list(map(evaluate, strategies))
     rows_of = dict(zip(strategies, rows))
     records = [{"slice": name, **row} for name, members in slices.items() for s in members for row in rows_of[s]]
     return pd.DataFrame(records, columns=COLUMNS)
