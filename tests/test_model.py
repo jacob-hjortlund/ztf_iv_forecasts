@@ -129,3 +129,29 @@ def test_the_bound_changes_only_the_source_positions_of_the_systems_drawn_in_a_r
         else:
             np.testing.assert_array_equal(bounded[key], value, err_msg=key)
     assert np.all(bounded["system.mc_area"][region] > 0) and np.all(np.isnan(bounded["system.mc_area"][~region]))
+
+
+def _bound_draws(setup, seed=4):
+    """The draws of a bounded setup up to its bound node (sources, lens redshift, unlensed peaks, mu_min),
+    without a lens solve."""
+    bound = setup.model.setters["macro_magnifications"].dependency.setters["mu_min"].dependency
+    state = bound.sample_parameters(num_samples=3, rng_info=np.random.default_rng(seed))
+    return {key: np.asarray(value).tolist() for key, value in state.to_dict().items()}
+
+
+@pytest.mark.parametrize("sn_class,options", [("Ia", {"mu_bounded": True}),
+                                              ("IIn", {"mu_bounded": True, "lf_model": "goldstein19"}),
+                                              ("II", {"lf_model": "goldstein19"})])
+def test_a_setup_survives_the_pickles_that_carry_it_to_the_workers(sn_class, options):
+    """Worker processes receive the model by the standard pickle; cloudpickle is checked as well."""
+    import pickle
+
+    setup = build_setup(sn_class, **options)
+    for module in (pickle, cloudpickle):
+        clone = pickle.loads(module.dumps(setup))
+        assert clone.settings == setup.settings
+        assert _source_draws(clone) == _source_draws(setup)
+        if options.get("mu_bounded"):
+            draws = _bound_draws(clone)
+            np.testing.assert_equal(draws, _bound_draws(setup))
+            assert "mu_bound.mu_min" in draws and "unlensed.peak_mag_r" in draws
