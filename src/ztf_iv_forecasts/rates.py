@@ -6,6 +6,7 @@ places each kept system at random in the strategy's cycle, adds noise, keeps the
 observes and finds when the system is identified. The weighted outcomes give rates per 1000 deg^2
 per year with their Monte Carlo errors, yields per year over the strategy's area and the distribution
 of the lead time Δt_disc = t_peak - t_identify (days, positive when identified before the peak).
+``paired_ratio`` compares two strategies' rates estimated on the same systems.
 
 Only numpy and the light modules are imported, so the post-processing can run without the
 simulation stack.
@@ -136,6 +137,35 @@ def weighted_quantile_se(values, weights, q, rng, n_boot=100, groups=None) -> fl
     """The bootstrap standard error of ``weighted_quantile`` at one quantile `q`; see
     ``weighted_quantile_errors``, of which this is the one-quantile form."""
     return weighted_quantile_errors(values, weights, (q,), rng, n_boot, groups)[0]
+
+
+def paired_ratio(contributions, reference, n_totals) -> tuple[float, float]:
+    """The ratio of two rates estimated on the same systems, and its delta-method error over systems.
+
+    For each class k, ``contributions[k]`` and ``reference[k]`` hold each of its kept systems'
+    contributions α_ki and β_ki to the two rates: its weight times its probability, over the class's
+    number of systems ``n_totals[k]`` (N_k); the systems that are not kept contribute 0 to both, and a
+    scale common to every class cancels. With A = Σ_k Σ_i α_ki, B = Σ_k Σ_i β_ki, R = A / B and
+    δ_ki = α_ki − R β_ki::
+
+        se² = Σ_k [N_k / (N_k − 1)] · [Σ_i δ_ki² − (Σ_i δ_ki)² / N_k] / B²
+
+    where the sums over i run over all N_k systems; a class with fewer than two systems adds nothing,
+    as in ``_rate``. Both are NaN when B is 0. A rate compared with itself gives exactly (1, 0).
+    """
+    a = sum(float(np.sum(alpha)) for alpha in contributions)
+    b = sum(float(np.sum(beta)) for beta in reference)
+    if not b > 0:
+        return math.nan, math.nan
+    ratio = a / b
+    variance = 0.0
+    for alpha, beta, n in zip(contributions, reference, n_totals):
+        if n < 2:
+            continue
+        delta = np.asarray(alpha, dtype=float) - ratio * np.asarray(beta, dtype=float)
+        variance += n / (n - 1) * (float(delta @ delta) - float(delta.sum()) ** 2 / n)
+    # Clipped at 0: rounding can leave a tiny negative variance when every δ is equal.
+    return ratio, math.sqrt(max(variance, 0.0)) / b
 
 
 @dataclass

@@ -12,7 +12,7 @@ from ztf_iv_forecasts.conditions import SN_CLASSES
 from ztf_iv_forecasts.noise import mag_to_flux
 from ztf_iv_forecasts.rates import DT_QUANTILES, ReducedSample, evaluate_strategy, weighted_quantile_errors
 from ztf_iv_forecasts.report import build_table, load_samples, main
-from ztf_iv_forecasts.strategies import Strategy, named_slices
+from ztf_iv_forecasts.strategies import REFERENCE, Strategy, named_slices
 
 
 def _write(path, sn_class, seed, mags, weights):
@@ -132,6 +132,70 @@ def test_the_summed_row_bootstraps_with_its_documented_generator(noisy):
     np.testing.assert_array_equal(table.loc["all", ["dt_q16_se", "dt_q50_se", "dt_q84_se"]].to_numpy(float), expected)
     ungrouped = weighted_quantile_errors(values, weights, DT_QUANTILES, np.random.default_rng([6, len(SN_CLASSES)]))
     assert not np.array_equal(expected, ungrouped)
+
+
+def _per_system(result, n_total, n_kept, before_peak=False):
+    """Each of the class's n_total systems' weight times its probability, from a result's lead-time arrays."""
+    sel = result.dt_values > 0 if before_peak else np.ones(len(result.dt_values), dtype=bool)
+    x = np.bincount(result.dt_groups[sel], weights=result.dt_weights[sel] * n_total, minlength=n_kept)
+    return np.concatenate([x, np.zeros(n_total - n_kept)])
+
+
+def _brute_ratio(xs, ys):
+    """The ratio of two summed per-class means and its delta-method error, written out over every system."""
+    b = sum(y.mean() for y in ys)
+    ratio = sum(x.mean() for x in xs) / b
+    return ratio, np.sqrt(sum(np.var(x - ratio * y, ddof=1) / len(x) for x, y in zip(xs, ys))) / b
+
+
+def test_every_row_has_its_ratio_to_the_reference_strategy_with_a_paired_error(noisy):
+    samples = load_samples(noisy)
+    strategy = Strategy((2, 2, 2), (1, 1, 1), True)
+    table = build_table(samples, {"x": [strategy]}, seed=8)
+    assert REFERENCE.label() not in set(table["label"])            # evaluated for the ratios only
+    xs, ys = {}, {}
+    for sn_class in ("IIn", "Ia"):
+        s, rng_of = samples[sn_class], lambda: np.random.default_rng([8, SN_CLASSES.index(sn_class)])
+        row, ref = evaluate_strategy(s, strategy, rng_of()), evaluate_strategy(s, REFERENCE, rng_of())
+        for before_peak in (False, True):
+            xs[sn_class, before_peak] = _per_system(row, s.n_total, len(s.weight), before_peak)
+            ys[sn_class, before_peak] = _per_system(ref, s.n_total, len(s.weight), before_peak)
+    rows = _rows_of(table, strategy, "Ia").iloc[0], _rows_of(table, strategy, "all").iloc[0]
+    for classes, row in ((("Ia",), rows[0]), (("IIn", "Ia"), rows[1])):
+        for before_peak, name in ((False, "rate_rel"), (True, "rate_before_peak_rel")):
+            expected = _brute_ratio([xs[c, before_peak] for c in classes], [ys[c, before_peak] for c in classes])
+            assert (row[name], row[f"{name}_se"]) == pytest.approx(expected, rel=1e-9)
+            assert 0.0 < row[f"{name}_se"] < row[name]
+    with_reference = build_table(samples, {"x": [strategy, REFERENCE]}, seed=8)
+    cols = ["rate_rel", "rate_rel_se", "rate_before_peak_rel", "rate_before_peak_rel_se"]
+    pd.testing.assert_frame_equal(_rows_of(with_reference, strategy, "all")[cols], _rows_of(table, strategy, "all")[cols])
+    reference_rows = with_reference[with_reference["label"] == REFERENCE.label()]
+    assert (reference_rows[["rate_rel", "rate_before_peak_rel"]] == 1.0).all().all()
+    assert (reference_rows[["rate_rel_se", "rate_before_peak_rel_se"]] == 0.0).all().all()
+
+
+def test_the_paired_error_of_a_ratio_is_far_below_the_quadrature_of_the_two_errors(noisy):
+    # The two strategies see the same systems, so the rare heavy ones move both rates together.
+    samples = load_samples(noisy)
+    strategy = Strategy((2, 2, 2), (1, 1, 1), False)
+    table = build_table(samples, {"x": [strategy, REFERENCE]}, seed=3)
+    for sn_class in ("Ia", "all"):
+        row, ref = _rows_of(table, strategy, sn_class).iloc[0], _rows_of(table, REFERENCE, sn_class).iloc[0]
+        assert row["rate_rel"] == pytest.approx(row["rate"] / ref["rate"])
+        quadrature = row["rate_rel"] * np.hypot(row["rate_se"] / row["rate"], ref["rate_se"] / ref["rate"])
+        assert row["rate_rel_se"] < 0.3 * quadrature
+
+
+def test_a_reference_that_identifies_nothing_gives_no_ratio(tmp_path):
+    # Six nights of light curve: every night spans five days, a visit every third night never does.
+    flux = [float(mag_to_flux(15.0))] * 6
+    rows = [{"sn_class": "Ia", "kept": True, "weight": 1.0, "night0": 60300, "flux_g": flux, "flux_r": flux,
+             "flux_i": flux, "t_peak": 60310.0, "z_lens": 0.3}] * 3
+    table = build_table({"Ia": ReducedSample.from_frame(pd.DataFrame(rows))}, SLICES, seed=1)
+    nightly = _rows_of(table, SLICES["test"][0], "all").iloc[0]
+    assert nightly["rate"] > 0.0
+    assert np.isnan(nightly[["rate_rel", "rate_rel_se", "rate_before_peak_rel", "rate_before_peak_rel_se"]]
+                    .to_numpy(float)).all()
 
 
 def test_a_class_outside_the_known_classes_is_refused(tmp_path):

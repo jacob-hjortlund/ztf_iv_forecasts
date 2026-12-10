@@ -53,6 +53,11 @@ class Strategy:
         return " ".join(parts + ["staggered" if self.staggered else "shared"])
 
 
+# The strategy every row of the report is compared with: one exposure in each filter every third night,
+# shared. It is in every named slice and in the grid.
+REFERENCE = Strategy((3, 3, 3), (1, 1, 1), False)
+
+
 def budget_filling_exposure(cadence: int) -> float:
     """The smallest equal exposure factor, at least 1, with which three filters at this cadence use the whole budget."""
     return max(1.0, cadence * NIGHTLY_COVERAGE_DEG2 / (3 * AREA_CAP_DEG2))
@@ -96,12 +101,11 @@ def _cadence_variants(exposure) -> list[Strategy]:
 
 
 def named_slices() -> dict[str, list[Strategy]]:
-    baseline = Strategy((3, 3, 3), (1, 1, 1), False)
-    one_filter = [baseline]
+    one_filter = [REFERENCE]  # one filter's cadence and exposures varied, the other two at the reference's
     for k in range(3):
         for c, n in product(CADENCES, EXPOSURES):
-            cadence = baseline.cadence[:k] + (c,) + baseline.cadence[k + 1:]
-            exposures = baseline.exposures[:k] + (n,) + baseline.exposures[k + 1:]
+            cadence = REFERENCE.cadence[:k] + (c,) + REFERENCE.cadence[k + 1:]
+            exposures = REFERENCE.exposures[:k] + (n,) + REFERENCE.exposures[k + 1:]
             s = Strategy(cadence, exposures, False)
             if s.is_kept() and s not in one_filter:
                 one_filter.append(s)

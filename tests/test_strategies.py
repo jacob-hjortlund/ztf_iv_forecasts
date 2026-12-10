@@ -1,7 +1,14 @@
 import numpy as np
 import pytest
 
-from ztf_iv_forecasts.strategies import Strategy, budget_filling_exposure, named_slices, observed, strategy_grid
+from ztf_iv_forecasts.strategies import (
+    REFERENCE,
+    Strategy,
+    budget_filling_exposure,
+    named_slices,
+    observed,
+    strategy_grid,
+)
 
 
 def S(c, n, staggered=False):
@@ -83,6 +90,12 @@ def test_the_common_slice_fills_the_budget_with_a_longer_exposure():
     assert S((4, 4, 4), (budget_filling_exposure(4),) * 3).label() == "g1.15x/4 r1.15x/4 i1.15x/4 shared"
     assert S((3, 3, 3), (1.0, 1.0, 1.0)).label() == "g1x/3 r1x/3 i1x/3 shared"
     assert S((3, 3, 3), (1.0, 1.0, 1.0)) == S((3, 3, 3), (1, 1, 1))
+
+
+def test_the_reference_strategy_is_in_every_named_slice_and_in_the_grid():
+    assert REFERENCE == S((3, 3, 3), (1, 1, 1), False)
+    assert all(REFERENCE in members for members in named_slices().values())
+    assert named_slices()["one_filter"][0] is REFERENCE and REFERENCE in strategy_grid()
 
 
 def test_the_other_slices():

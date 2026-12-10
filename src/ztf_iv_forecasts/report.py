@@ -5,7 +5,9 @@ the classes summed.
 ``reduce.py``) into one ``ReducedSample`` per class, with all the rows of all its seeds.
 ``build_table`` evaluates each distinct strategy once per class with ``evaluate_strategy``, every
 strategy of a class with the same random stream, and gives one row per slice, strategy and class: the
-slice's name and every field of ``StrategyResult`` except its three Δt_disc arrays. Each strategy also gets a row with ``sn_class == "all"``: its rates and
+slice's name, every field of ``StrategyResult`` except its three Δt_disc arrays, and the ratios of the
+identification and before-peak rates to those of the reference strategy (``strategies.REFERENCE``)
+with their paired errors. Each strategy also gets a row with ``sn_class == "all"``: its rates and
 yields are the sums over the classes and their errors the roots of the summed squares, its effective
 sample sizes are those of the sum, and its Δt_disc quantiles and their bootstrap errors come from the
 Δt_disc values of all the classes together, resampled by system.
@@ -34,17 +36,21 @@ from ztf_iv_forecasts.rates import (
     ReducedSample,
     StrategyResult,
     evaluate_strategy,
+    paired_ratio,
     weighted_quantile,
     weighted_quantile_errors,
 )
 from ztf_iv_forecasts.reduced_io import load_reduced
-from ztf_iv_forecasts.strategies import named_slices, strategy_grid
+from ztf_iv_forecasts.strategies import REFERENCE, named_slices, strategy_grid
 
 logger = logging.getLogger(__name__)
 
 _REDUCED_NAME = re.compile(r"(?P<sn_class>.+)_seed(?P<seed>\d+)_reduced\.parquet")
 _LEAD_TIME_ARRAYS = ("dt_values", "dt_weights", "dt_groups")
-COLUMNS = ["slice"] + [f.name for f in fields(StrategyResult) if f.name not in _LEAD_TIME_ARRAYS]
+# The rates compared with the reference strategy's, and the columns of their ratios.
+_RATIOS = {"rate": "rate_rel", "rate_before_peak": "rate_before_peak_rel"}
+_RESULT_COLUMNS = [f.name for f in fields(StrategyResult) if f.name not in _LEAD_TIME_ARRAYS]
+COLUMNS = ["slice"] + _RESULT_COLUMNS + [column for rel in _RATIOS.values() for column in (rel, f"{rel}_se")]
 _RATES = ("rate", "rate_spec", "rate_before_peak")
 _ESS = {"rate": "ess", "rate_spec": "ess_spec", "rate_before_peak": "ess_before_peak"}
 _YIELDS = ("yield_per_year", "yield_spec_per_year", "yield_before_peak_per_year")
@@ -112,7 +118,7 @@ def load_samples(reduced_dir) -> dict[str, ReducedSample]:
 
 
 def _row(result: StrategyResult) -> dict:
-    return {name: getattr(result, name) for name in COLUMNS[1:]}
+    return {name: getattr(result, name) for name in _RESULT_COLUMNS}
 
 
 def _summed_ess(rates, esses) -> float:
@@ -166,17 +172,31 @@ def _sum_rng(seed) -> np.random.Generator:
     return np.random.default_rng([seed, len(SN_CLASSES)])
 
 
-def _evaluate(strategy, seed, samples, classes, n_realisations, mag_shifts) -> list[dict]:
-    """The rows of one strategy: one per class, in the order of `classes`, then their sum."""
-    results = [
-        evaluate_strategy(samples[sn_class], strategy, _class_rng(seed, sn_class),
-                          n_realisations=n_realisations, mag_shift=mag_shifts.get(sn_class, 0.0))
-        for sn_class in classes
-    ]
-    kept_counts = [len(samples[sn_class].weight) for sn_class in classes]
+def _contributions(result, n_kept) -> dict[str, np.ndarray]:
+    """Each kept system's contribution to the identification and the before-peak rate of `result`, over
+    SR_PER_1000_DEG2: its weight times its probability, over the class's number of systems."""
+    before_peak = result.dt_values > 0
+    return {
+        "rate": np.bincount(result.dt_groups, weights=result.dt_weights, minlength=n_kept),
+        "rate_before_peak": np.bincount(result.dt_groups[before_peak], weights=result.dt_weights[before_peak],
+                                        minlength=n_kept),
+    }
+
+
+def _rows(results, reference, seed, kept_counts, n_totals) -> list[dict]:
+    """The rows of one strategy from its results per class: one per class, then their sum.
+
+    `reference` holds the reference strategy's ``_contributions`` per class. Each row gets the ratio
+    of its rates to the reference's for the same classes, with its paired error (``paired_ratio``).
+    """
     rows = [_row(result) for result in results]
     rows.append(_sum_over_classes(results, kept_counts, _sum_rng(seed)))
-    logger.info("evaluated %s", strategy.label())
+    contributions = [_contributions(result, n_kept) for result, n_kept in zip(results, kept_counts)]
+    for name, rel in _RATIOS.items():
+        alphas, betas = [c[name] for c in contributions], [c[name] for c in reference]
+        for k, row in enumerate(rows[:-1]):
+            row[rel], row[f"{rel}_se"] = paired_ratio(alphas[k:k + 1], betas[k:k + 1], n_totals[k:k + 1])
+        rows[-1][rel], rows[-1][f"{rel}_se"] = paired_ratio(alphas, betas, n_totals)
     return rows
 
 
@@ -192,6 +212,13 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     strategies (the threads share the samples). The bootstrap of the ``"all"`` row uses
     ``default_rng([seed, len(SN_CLASSES)])``, also afresh for each strategy. `class_mag_shift` maps a
     class to the ``mag_shift`` of ``evaluate_strategy``.
+
+    The reference strategy (``strategies.REFERENCE``) is evaluated first, whether or not it is in
+    `slices` (it has rows only if it is): every row gets ``rate_rel`` and ``rate_before_peak_rel``,
+    the ratios of its identification and before-peak rates per area to the reference's for the same
+    classes, and their paired errors over systems (``_se``), which use that both strategies see the
+    same systems. The reference's own rows have ratio 1 and error 0; all four are NaN where the
+    reference's rate is 0.
 
     Raises
     ------
@@ -211,10 +238,24 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     if missing:
         raise ValueError(f"class_mag_shift names classes without a sample: {missing} (the classes: {sorted(samples)})")
     classes = sorted(samples)
+    kept_counts = [len(samples[sn_class].weight) for sn_class in classes]
+    n_totals = [samples[sn_class].n_total for sn_class in classes]
     strategies = list(dict.fromkeys(s for members in slices.values() for s in members))
 
+    def results_of(strategy):
+        return [evaluate_strategy(samples[sn_class], strategy, _class_rng(seed, sn_class),
+                                  n_realisations=n_realisations, mag_shift=mag_shifts.get(sn_class, 0.0))
+                for sn_class in classes]
+
+    reference_results = results_of(REFERENCE)
+    reference = [_contributions(result, n_kept) for result, n_kept in zip(reference_results, kept_counts)]
+    logger.info("evaluated the reference strategy %s", REFERENCE.label())
+
     def evaluate(strategy):
-        return _evaluate(strategy, seed, samples, classes, n_realisations, mag_shifts)
+        results = reference_results if strategy == REFERENCE else results_of(strategy)
+        rows = _rows(results, reference, seed, kept_counts, n_totals)
+        logger.info("evaluated %s", strategy.label())
+        return rows
 
     if num_jobs > 1:
         with ThreadPoolExecutor(max_workers=num_jobs) as pool:

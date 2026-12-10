@@ -7,6 +7,7 @@ from ztf_iv_forecasts.noise import mag_to_flux
 from ztf_iv_forecasts.rates import (
     ReducedSample,
     evaluate_strategy,
+    paired_ratio,
     weighted_quantile,
     weighted_quantile_errors,
     weighted_quantile_se,
@@ -85,6 +86,33 @@ def test_the_quantile_error_with_groups_resamples_whole_groups():
         by_entry = weighted_quantile_se(repeated, repeated_weights, q, rng, n_boot=1000)
         assert by_group == pytest.approx(alone, rel=0.15)
         assert by_group > 1.5 * by_entry             # about sqrt(9) times larger
+
+
+def _padded(x, n):
+    return np.concatenate([x, np.zeros(n - len(x))])
+
+
+def test_the_paired_ratio_is_the_delta_method_over_all_systems_of_every_class():
+    rng = np.random.default_rng(4)
+    n_totals, rows, references = [40, 25, 9], [], []
+    for n in n_totals:                            # half of each class's systems kept, some contributing nothing
+        y = rng.exponential(1.0, n // 2) * (rng.uniform(size=n // 2) < 0.7)
+        x = y * rng.uniform(0.5, 1.5, n // 2) + 0.3 * (rng.uniform(size=n // 2) < 0.2)
+        rows.append(x / n)
+        references.append(y / n)
+    ratio, se = paired_ratio(rows, references, n_totals)
+    # The textbook form: per class, the mean and the variance (ddof=1) of x - R y over all its systems.
+    xs = [_padded(r * n, n) for r, n in zip(rows, n_totals)]
+    ys = [_padded(r * n, n) for r, n in zip(references, n_totals)]
+    b = sum(y.mean() for y in ys)
+    expected = sum(x.mean() for x in xs) / b
+    variance = sum(np.var(x - expected * y, ddof=1) / len(x) for x, y in zip(xs, ys))
+    assert (ratio, se) == pytest.approx((expected, np.sqrt(variance) / b), rel=1e-12)
+    one, zero = paired_ratio(rows[:1], references[:1], n_totals[:1]), paired_ratio(references, references, n_totals)
+    assert one == pytest.approx((xs[0].mean() / ys[0].mean(), np.std(xs[0] - one[0] * ys[0], ddof=1) / np.sqrt(40)
+                                 / ys[0].mean()), rel=1e-12)
+    assert zero == (1.0, 0.0)
+    assert np.isnan(paired_ratio(rows, [np.zeros_like(r) for r in references], n_totals)).all()
 
 
 def test_the_lead_times_are_labelled_with_their_system():
