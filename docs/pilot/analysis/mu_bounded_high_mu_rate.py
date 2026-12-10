@@ -1,9 +1,9 @@
 """The rate of multiply imaged systems above a total magnification of 30, 50, 100 and 300, bounded run
 against the pilot, for one class.
 
-Written by the session's controller on 10 December 2026; it backs the bounded-over-pilot ratio of the
-rate above a magnification of 30 in the paired validation paragraph of the design document's
-"Amendments of 2026-12-10". A magnification-bounded run samples these systems completely (every
+Written by the session's controller on 10 December 2026; it backs the bounded-over-pilot ratios of the
+rates above a magnification of 30, 50 and 100 in the paired validation paragraph of the design document's
+"Amendments of 2026-12-10" (which leaves out the line above 300, where the pilot has a single system). A magnification-bounded run samples these systems completely (every
 minimum magnification is at most 30), so the two runs estimate the same rate. Each line gives both
 rates (the mean weight per simulated system, in yr^-1 sr^-1, of the multiply imaged, solved systems
 above the magnification) with their standard errors, numbers of systems and effective sample sizes,

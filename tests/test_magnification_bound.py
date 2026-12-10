@@ -103,7 +103,6 @@ def test_the_bound_of_a_system_from_its_unlensed_peaks_and_lens_redshift():
     assert many[2].tolist() == [True, False]
 
 
-
 # The margin as a run option.
 
 

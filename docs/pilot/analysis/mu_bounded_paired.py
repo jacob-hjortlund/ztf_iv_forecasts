@@ -135,7 +135,10 @@ marg_p = wp * _probability(_needed_magnification(p), survival)
 print(f"magnification pool: {len(pool)} pilot systems of all classes; tail from mu_t = {survival.mu_t:.1f}")
 compare("bright rate", bright_b, bright_p, reference=marg_p)
 
-# 4. The reference strategy, same noise seed for both.
+# 4. The reference strategy, each run evaluated with the same generator, the report's for SN Ia and seed 1.
+# Its draws follow the kept systems in order, which differ between the runs, so a system kept in both does not
+# get the same phases and noise in both: the paired differences include independent realisations, not only
+# the recalibrated reddening.
 rng_seed = [1, SN_CLASSES.index("Ia")]
 
 

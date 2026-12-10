@@ -31,8 +31,8 @@ import numpy as np
 
 from ztf_iv_forecasts.conditions import SN_CLASSES
 from ztf_iv_forecasts.model import build_setup
-from ztf_iv_forecasts.sources_cc import build_cc_source
 from ztf_iv_forecasts.simulate import git_head
+from ztf_iv_forecasts.sources_cc import build_cc_source
 from ztf_iv_forecasts.sources_ia import build_snia_source
 
 # The commit whose draws the record holds.

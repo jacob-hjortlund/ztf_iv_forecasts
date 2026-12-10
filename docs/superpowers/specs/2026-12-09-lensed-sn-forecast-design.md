@@ -575,8 +575,8 @@ Read in full for this design unless noted.
 
 ## Amendments of 2026-12-10
 
-Three changes asked for by the author on 10 December 2026, after the overnight pilot. They are
-additions: the sections above are left as they were, and where an amendment supersedes one of them
+Four changes, A to D, asked for by the author on 10 December 2026, after the overnight pilot; D was
+asked for the same day, after the review of A to C. They are additions: the sections above are left as they were, and where an amendment supersedes one of them
 it says so. Each decision is marked **(author)** when the author made it and **(implementation)**
 when it was made in building the change (by the controller who wrote the brief, or by the builder).
 With every option at its default, the simulation draws exactly what it drew before (the same node
@@ -804,7 +804,10 @@ The bounded direct bright rate is 0.968 ± 0.081 of the pilot's magnification-ma
 0.4444 ± 0.0088 (−0.39 combined s.e.). Split by how the bounded run drew the systems, the identified
 rate is 0.0380 ± 0.0094 (ess 16.1) from the systems drawn in a region against the pilot's 0.0188 ±
 0.0110 (ess 2.9) from the same systems, and 0.0906 ± 0.0195 against 0.0894 ± 0.0196 from those drawn
-in caustic mode (paired difference +0.0012 ± 0.0015, from the reddening alone). The most direct test
+in caustic mode (paired difference +0.0012 ± 0.0015, from the recalibrated reddening and from
+independent realisations of phase and noise: the report's random stream follows the kept systems in
+order, and these differ between the two runs, so almost no caustic-mode system gets the same phase and
+noise draws in both). The most direct test
 of the region weights: for each of the 9,734 region systems, the rate of multiply imaged positions at or
 above its own `mu_min`, which the bounded run samples exactly and the pilot estimates from the rows of
 the same systems with `mu_total >= mu_min` (672 of them), is 1.034 ± 0.072 times the pilot's (paired
@@ -830,8 +833,8 @@ The author asked on 10 December 2026 for a setting `min_brighter_than_cut` of th
 (`identify.Cuts`), 3 by default: a system is identified at the first detection at which the detections
 so far number at least `min_detections`, cover at least `min_filters` filters, span at least
 `min_span_days` days and include at least `min_brighter_than_cut` detections brighter than `m_cut` at
-the lens distance modulus (in any filter). The rule of section 6.4, one detection brighter than the
-cut, is the value 1; 0 switches the magnitude requirement off. The report's option
+the lens distance modulus (in any filter). This supersedes the rule of section 6.4, one detection
+brighter than the cut, which is the value 1; 0 switches the magnitude requirement off. The report's option
 `--min-brighter-than-cut N` (`MIN_BRIGHTER_THAN_CUT=N` with `scripts/run_report.sh`) changes it, and a
 magnification-bounded class is refused with a value below 1, since its bound was drawn for systems
 that pass the cut **(implementation)**. Every identified rate quoted in the documents of 2026-12-09 and

@@ -34,7 +34,8 @@ complete data was checked unchanged with `cmp`. Run them from the repository roo
   `PYTHONPATH=src python docs/pilot/analysis/mu_bounded_own_bound.py runs/pilot runs/mu_bounded_paired`.
 - `mu_bounded_high_mu_rate.py` gives, for one class, the rate of multiply imaged systems above a total
   magnification of 30, 50, 100 and 300 in the bounded run and in the pilot, which estimate the same
-  rate since every minimum magnification is at most 30. It reads the class's tables in both
+  rate since every minimum magnification is at most 30 (the amendments quote 30, 50 and 100; above 300
+  the pilot has a single system). It reads the class's tables in both
   directories:
   `PYTHONPATH=src python docs/pilot/analysis/mu_bounded_high_mu_rate.py Ia runs/pilot runs/mu_bounded_paired`.
 - `mu_bounded_margin_gain.py` estimates from the pilot the gain in effective sample of bright systems

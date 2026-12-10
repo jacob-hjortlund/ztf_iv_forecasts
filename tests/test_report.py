@@ -675,7 +675,6 @@ def test_the_command_applies_the_cuts_it_records(reduced, tmp_path, monkeypatch)
     assert (pd.read_parquet(tmp_path / "report" / "strategy_table.parquet")["rate"] == 0.0).all()
 
 
-
 def test_files_of_different_margins_are_pooled_and_a_shift_is_checked_against_the_smallest(reduced, tmp_path, caplog):
     _record_reduction(reduced / "Ia_seed1_reduced.parquet", **BOUND)                              # 1.5 mag
     _record_reduction(reduced / "Ia_seed2_reduced.parquet", **(BOUND | {"mu_margin_mag": 0.75}))
@@ -696,7 +695,6 @@ def test_a_run_at_the_smallest_margin_passes_the_report_without_a_shift(reduced,
     main(["--reduced", str(reduced), "--out", str(tmp_path / "a"), *BASE])
     with pytest.raises(SystemExit):
         main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE, "--class-mag-shift", "Ia=-0.01"])
-
 
 
 # The number of detections brighter than the cut, a setting of the report.

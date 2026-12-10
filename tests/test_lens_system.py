@@ -138,7 +138,6 @@ def test_an_unbounded_lens_system_leaves_the_minimum_unset():
     assert nodes.system.setters["mu_min"].value is None and nodes.system.setters["estimate_mc_area"].value is False
 
 
-
 def test_the_margin_reaches_the_bound_node():
     zs = NumpyRandomFunc("uniform", low=0.3, high=1.5, outputs=["redshift"], node_label="source_z")
     u = NumpyRandomFunc("uniform", low=17.0, high=27.0, outputs=["u"], node_label="peak_u")

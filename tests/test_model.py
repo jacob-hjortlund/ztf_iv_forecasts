@@ -157,7 +157,6 @@ def test_a_setup_survives_the_pickles_that_carry_it_to_the_workers(sn_class, opt
             assert "mu_bound.mu_min" in draws and "unlensed.peak_mag_r" in draws
 
 
-
 def test_a_bounded_setup_takes_and_records_its_margin():
     setup = build_setup("Ia", mu_bounded=True, mu_margin_mag=0.75)
     assert setup.settings["mu_margin_mag"] == 0.75

@@ -199,9 +199,11 @@ sbatch --array=2-50 \
 Repeat with `--array=1-50` and `SN_CLASS=II` and so on. A missing variable or dust map stops
 the task at the start with a message naming it.
 
-Two optional variables choose what is simulated; both are off by default, and with the defaults a
-seed draws what it drew before they existed, apart from the Milky Way reddening, which was recalibrated
-in the same change (section 1): a seed's E(B-V) values are now 0.86 times those of an earlier run.
+Three optional variables choose what is simulated; unset, each leaves its default (the
+`vincenzi21` model, the caustic sampling and, with the bounded sampling, a margin of 1.5 mag), and with
+the defaults a seed draws what it drew before they existed, apart from the Milky Way reddening, which
+was recalibrated in the same change (section 1): a seed's E(B-V) values are now 0.86 times those of an
+earlier run.
 
 - `LF_MODEL=<name>` passes `--lf-model`: the luminosity-function model of the core-collapse classes.
   `vincenzi21` (the default) calibrates each class to the Li et al. 2011 functions in Bessell R after

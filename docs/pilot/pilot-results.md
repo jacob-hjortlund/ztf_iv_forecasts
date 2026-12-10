@@ -21,9 +21,10 @@ addition, a product of an unbounded luminosity tail on one template (see "Known 
 the bright rates of the pilot summary (`docs/pilot/pilot-summary.md`) have not converged for any
 core-collapse class.
 
-Its identified rates were computed with one detection brighter than the absolute-magnitude cut; the
-default is now three (`min_brighter_than_cut` of `identify.Cuts`), so to reproduce them run the report
-with `--min-brighter-than-cut 1`, or `MIN_BRIGHTER_THAN_CUT=1` with `scripts/run_report.sh`.
+The identified rates of this note were computed with one detection brighter than the
+absolute-magnitude cut; the default is now three (`min_brighter_than_cut` of `identify.Cuts`), so to
+reproduce them run the report with `--min-brighter-than-cut 1`, or `MIN_BRIGHTER_THAN_CUT=1` with
+`scripts/run_report.sh`.
 
 ## What was run
 
