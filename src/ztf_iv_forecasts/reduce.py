@@ -66,8 +66,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from ztf_iv_forecasts.conditions import AB_ZP_NJY, DEEPEST_DEPTH, FILTERS, NIGHT_FRACTION, SN_CLASSES
-from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share, load_reduced  # noqa: F401 (re-exported)
 from ztf_iv_forecasts.magnification_bound import bound_settings
+from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share, load_reduced  # noqa: F401 (re-exported)
 from ztf_iv_forecasts.reduced_io import run_settings
 from ztf_iv_forecasts.simulate import git_head, part_files
 from ztf_iv_forecasts.weights import rate_weight

@@ -107,3 +107,25 @@ def test_a_bounded_setup_records_its_bound_and_wires_the_unlensed_peaks_into_the
     assert np.all(np.isfinite(state["unlensed"]["peak_mag_r"]))
     caustic = build_setup("IIn").model.setters["macro_magnifications"].dependency
     assert caustic.setters["mu_min"].value is None
+
+
+@pytest.mark.slow
+def test_the_bound_changes_only_the_source_positions_of_the_systems_drawn_in_a_region():
+    """With one seed, a bounded and an unbounded model draw the same sources and lenses; the systems drawn in
+    caustic mode are identical, and only those drawn in a magnification region differ, in the lens node."""
+    def draw(mu_bounded):
+        state = build_setup("Ia", mu_bounded=mu_bounded).model.sample_parameters(
+            num_samples=6, rng_info=np.random.default_rng(3))
+        return {key: np.asarray(value) for key, value in state.to_dict().items()}
+
+    plain, bounded = draw(False), draw(True)
+    region = np.isfinite(bounded["mu_bound.mu_min"].astype(float))
+    assert 0 < region.sum() < 6
+    for key, value in plain.items():
+        if key == "system.mu_min" or key == "system.estimate_mc_area":   # the inputs the bound sets
+            continue
+        if key.startswith("system.") or key.startswith("lensed."):     # the lens node's outputs, and copies
+            np.testing.assert_array_equal(bounded[key][~region], value[~region], err_msg=key)
+        else:
+            np.testing.assert_array_equal(bounded[key], value, err_msg=key)
+    assert np.all(bounded["system.mc_area"][region] > 0) and np.all(np.isnan(bounded["system.mc_area"][~region]))
