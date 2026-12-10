@@ -10,7 +10,14 @@ import pytest
 
 from ztf_iv_forecasts.conditions import SN_CLASSES
 from ztf_iv_forecasts.noise import mag_to_flux
-from ztf_iv_forecasts.rates import DT_QUANTILES, ReducedSample, evaluate_strategy, weighted_quantile_errors
+from ztf_iv_forecasts.rates import (
+    DT_QUANTILES,
+    SAMPLE_COLUMNS,
+    ReducedSample,
+    evaluate_strategy,
+    weighted_quantile_errors,
+)
+from ztf_iv_forecasts.reduced_io import load_reduced
 from ztf_iv_forecasts.report import build_table, load_samples, main
 from ztf_iv_forecasts.strategies import REFERENCE, Strategy, named_slices
 
@@ -387,3 +394,113 @@ def test_the_command_evaluates_the_full_grid_with_class_shifts(reduced, tmp_path
     meta = json.loads((out / "report_meta.json").read_text())
     assert meta["slices"] == ["grid"] and meta["class_mag_shift"] == {"Ia": 30.0}
     assert meta["classes"] == ["IIn", "Ia"] and meta["num_jobs"] == 2
+
+
+# The record of a run, the checks of the command's arguments and its memory.
+
+
+def _record_reduction(path, **values):
+    """Add `values` to the reduction record in the schema metadata of the reduced file `path`."""
+    written = pq.read_table(path)
+    recorded = {key.encode(): json.dumps(value).encode() for key, value in values.items()}
+    pq.write_table(written.replace_schema_metadata({**(written.schema.metadata or {}), **recorded}), path)
+
+
+@pytest.mark.parametrize("arguments, message", [
+    (["--n-realisations", "0"], "--n-realisations must be at least 1"),
+    (["--num-jobs", "0"], "--num-jobs must be at least 1"),
+    (["--chunk-size", "0"], "--chunk-size must be at least 1"),
+    (["--class-mag-shift", "Ib=0.5"], "Ib"),
+])
+def test_the_command_checks_its_arguments_before_loading_anything(reduced, tmp_path, monkeypatch, capsys, arguments,
+                                                                  message):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the samples were loaded")
+
+    monkeypatch.setattr("ztf_iv_forecasts.report._load_samples", refuse)
+    out = tmp_path / "report"
+    with pytest.raises(SystemExit) as stopped:
+        main(["--reduced", str(reduced), "--out", str(out), "--seed", "1", *arguments])
+    assert stopped.value.code == 2 and message in capsys.readouterr().err and not out.exists()
+
+
+def test_the_command_writes_its_record_before_evaluating_and_completes_it_after(reduced, tmp_path, monkeypatch,
+                                                                                caplog):
+    _record_reduction(reduced / "Ia_seed1_reduced.parquet", faint_margin=1.5, reduce_commit="abc", num_samples=3)
+    _record_reduction(reduced / "Ia_seed2_reduced.parquet", faint_margin=1.5, reduce_commit="def")
+    out = tmp_path / "report"
+    seen = []
+
+    def build_table_after_the_record(*args, **kwargs):
+        seen.append(json.loads((out / "report_meta.json").read_text()))
+        return build_table(*args, **kwargs)
+
+    monkeypatch.setattr("ztf_iv_forecasts.report.build_table", build_table_after_the_record)
+    main(["--reduced", str(reduced), "--out", str(out), "--seed", "2", "--slices", "cadence_only",
+          "--n-realisations", "1", "--chunk-size", "2"])
+    before, = seen
+    after = json.loads((out / "report_meta.json").read_text())
+    assert "table_rows" not in before and after["table_rows"] == 11 * 3
+    assert {key: value for key, value in after.items() if key != "table_rows"} == before
+    assert after["files"] == {"IIn": [{"name": "IIn_seed1_reduced.parquet", "seed": 1, "rows": 2}],
+                              "Ia": [{"name": "Ia_seed1_reduced.parquet", "seed": 1, "rows": 3},
+                                     {"name": "Ia_seed2_reduced.parquet", "seed": 2, "rows": 2}]}
+    assert after["rows_per_class"] == {"IIn": 2, "Ia": 5} and after["chunk_size"] == 2
+    assert after["missing_classes"] == ["II", "IIb", "Ib", "Ic", "Ic-BL"]
+    assert after["reductions"] == {"IIn": {"reduce_commit": [None], "faint_margin": [None]},
+                                   "Ia": {"reduce_commit": ["abc", "def"], "faint_margin": [1.5]}}
+    assert after["cuts"] == {"snr": 5.0, "min_detections": 5, "min_filters": 2, "min_span_days": 5.0,
+                             "m_cut": -20.5, "spec_s": 4.5, "spec_m0": 19.5}
+    assert after["numpy_version"] == np.__version__
+    assert isinstance(after["dirty"], bool) and len(after["commit"]) == 40
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("II, IIb, Ib, Ic, Ic-BL" in w for w in warnings)
+    assert any("Ia" in w and "reduce_commit" in w for w in warnings)
+
+
+def test_a_brightening_shift_is_checked_against_the_faint_margin_of_the_reduction(reduced, tmp_path, caplog):
+    for path in reduced.glob("Ia_*.parquet"):
+        _record_reduction(path, faint_margin=1.5)
+    base = ["--reduced", str(reduced), "--seed", "1", "--slices", "cadence_only", "--n-realisations", "1"]
+    main([*base, "--out", str(tmp_path / "a"), "--class-mag-shift", "Ia=-0.8"])
+    assert any("Ia" in r.getMessage() and "0.70 mag" in r.getMessage() for r in caplog.records
+               if r.levelname == "WARNING")
+    with pytest.raises(SystemExit):
+        main([*base, "--out", str(tmp_path / "b"), "--class-mag-shift", "Ia=-1.2"])
+    assert not (tmp_path / "b").exists()
+    caplog.clear()
+    main([*base, "--out", str(tmp_path / "c"), "--class-mag-shift", "IIn=-1.2"])    # no margin recorded
+    assert any("IIn" in r.getMessage() and "cannot be checked" in r.getMessage() for r in caplog.records)
+
+
+def test_the_chunk_size_reaches_every_evaluation(noisy):
+    samples = load_samples(noisy)
+    strategy = SLICES["test"][1]
+    table = build_table(samples, {"x": [strategy]}, seed=3, chunk_size=7)
+    expected = evaluate_strategy(samples["Ia"], strategy, np.random.default_rng([3, SN_CLASSES.index("Ia")]),
+                                 chunk_size=7)
+    row = _rows_of(table, strategy, "Ia").iloc[0]
+    assert row["rate_spec"] == expected.rate_spec and row["dt_q50"] == expected.dt_q50
+    assert build_table(samples, {"x": [strategy]}, seed=3).equals(build_table(samples, {"x": [strategy]}, seed=3,
+                                                                              chunk_size=500))
+
+
+def test_the_report_reads_only_the_columns_a_sample_uses(reduced, monkeypatch):
+    requested = []
+
+    def spy(paths, columns=None):
+        requested.append(columns)
+        return load_reduced(paths, columns=columns)
+
+    monkeypatch.setattr("ztf_iv_forecasts.report.load_reduced", spy)
+    load_samples(reduced)
+    assert requested == [list(SAMPLE_COLUMNS)] * 2
+    frame = load_reduced([reduced / "Ia_seed1_reduced.parquet", reduced / "Ia_seed2_reduced.parquet"],
+                         columns=list(SAMPLE_COLUMNS))
+    assert list(frame.columns) == list(SAMPLE_COLUMNS) and len(frame) == 5
+
+
+def test_the_help_says_the_slices_are_evaluated_in_the_standard_order(capsys):
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    assert "standard order" in " ".join(capsys.readouterr().out.split())

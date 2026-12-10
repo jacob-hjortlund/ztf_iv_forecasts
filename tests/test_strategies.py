@@ -107,3 +107,31 @@ def test_the_other_slices():
     assert S((3, 3, 5), (1, 1, 1)) in one and S((1, 3, 3), (4, 1, 1)) in one
     assert S((3, 3, 7), (1, 1, 1)) not in one          # uses only 94% of the budget
     assert slices["area_depth"] == [S((c, c, c), (n, n, n)) for c in (2, 3) for n in (1, 2, 3, 4)]
+
+
+@pytest.mark.parametrize("cadence, exposures", [
+    ((0, 3, 3), (1, 1, 1)), ((3, -1, 3), (1, 1, 1)), ((3, 3, 2.5), (1, 1, 1)), ((3, 3, 3.0), (1, 1, 1)),
+    ((3, 3, 3), (0, 1, 1)), ((3, 3, 3), (1, -0.5, 1)), ((3, 3, 3), (1, 1, float("nan"))),
+])
+def test_a_cadence_must_be_a_positive_whole_number_and_an_exposure_factor_positive(cadence, exposures):
+    with pytest.raises(ValueError):
+        Strategy(cadence, exposures, False)
+
+
+def test_valid_strategies_are_accepted():
+    assert Strategy((np.int64(2), 7, 1), (0.5, 1, 4.0), True).cost() == pytest.approx(0.25 + 1 / 7 + 4)
+
+
+def test_staggering_with_a_phase_and_mixed_cadences_together():
+    nights = np.stack([np.arange(60300, 60315), np.arange(60302, 60317)])
+    phase = np.array([60298 % 420, 5])
+    obs = observed(S((2, 3, 4), (1, 1, 1), True), nights, phase)
+    for i in range(2):                           # filter k is observed when (night - phase - k) % cadence == 0
+        for k, cadence in enumerate((2, 3, 4)):
+            expected = [n for n in nights[i] if (n - phase[i] - k) % cadence == 0]
+            assert nights[i][obs[i, :, k]].tolist() == expected
+    assert nights[0][obs[0, :, 0]].tolist() == [60300, 60302, 60304, 60306, 60308, 60310, 60312, 60314]
+    assert nights[0][obs[0, :, 1]].tolist() == [60302, 60305, 60308, 60311, 60314]
+    assert nights[0][obs[0, :, 2]].tolist() == [60300, 60304, 60308, 60312]
+    shared = observed(S((2, 3, 4), (1, 1, 1), False), nights, phase)
+    assert nights[0][shared[0, :, 1]].tolist() == [60301, 60304, 60307, 60310, 60313]

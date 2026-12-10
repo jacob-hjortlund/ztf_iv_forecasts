@@ -8,9 +8,10 @@ import pandas as pd
 FAILURE_GATE = 0.01
 
 
-def load_reduced(paths) -> pd.DataFrame:
-    """The concatenation of reduced files, in the order given."""
-    return pd.concat([pd.read_parquet(path) for path in paths], ignore_index=True)
+def load_reduced(paths, columns=None) -> pd.DataFrame:
+    """The concatenation of reduced files, in the order given; only `columns`, in that order, if given."""
+    columns = None if columns is None else list(columns)
+    return pd.concat([pd.read_parquet(path, columns=columns) for path in paths], ignore_index=True)
 
 
 def failed_share(failed, weight_sis) -> float:

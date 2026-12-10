@@ -24,6 +24,11 @@ from ztf_iv_forecasts.noise import noise_sigma
 from ztf_iv_forecasts.strategies import PHASE_PERIOD, Strategy, observed
 
 DT_QUANTILES = (0.16, 0.5, 0.84)
+# Systems evaluated at once: about 70 MB of temporaries for light curves of 850 nights, at the speed of
+# larger chunks. The chunks fix the order of the random draws, so a run records its chunk size.
+CHUNK_SIZE = 500
+# The columns of a reduced table that ``ReducedSample.from_frame`` uses.
+SAMPLE_COLUMNS = ("sn_class", "kept", "weight", "night0", "t_peak", "z_lens") + tuple(f"flux_{f}" for f in FILTERS)
 _NIGHT_FRACTION = np.array([NIGHT_FRACTION[f] for f in FILTERS])
 
 
@@ -45,7 +50,8 @@ class ReducedSample:
 
     @classmethod
     def from_frame(cls, df) -> "ReducedSample":
-        """The sample from a reduced table holding one class; columns it does not use are ignored."""
+        """The sample from a reduced table holding one class; it uses the columns ``SAMPLE_COLUMNS`` and
+        ignores any other."""
         classes = df["sn_class"].unique()
         if len(classes) != 1:
             raise ValueError(f"a sample holds exactly one SN class, the frame has {len(classes)}: {list(classes)}")
@@ -79,14 +85,23 @@ def _quantile_of_sorted(values, cum_weights, q) -> float:
     return float(values[min(i, values.size - 1)])
 
 
+def _values_and_weights(values, weights) -> tuple[np.ndarray, np.ndarray]:
+    """`values` and `weights` as float arrays; ValueError if their shapes differ."""
+    values = np.asarray(values, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+    if values.shape != weights.shape:
+        raise ValueError(f"weights has shape {weights.shape}, the values have shape {values.shape}")
+    return values, weights
+
+
 def weighted_quantile(values, weights, q) -> float:
     """The smallest value at which the weighted cumulative distribution of `values` reaches q.
 
     This is the inverted cumulative distribution (numpy's ``inverted_cdf`` method with weights).
-    NaN when there are no values or no positive weight.
+    NaN when there are no values or no positive weight. ValueError if `values` and `weights` differ in
+    shape.
     """
-    values = np.asarray(values, dtype=float)
-    weights = np.asarray(weights, dtype=float)
+    values, weights = _values_and_weights(values, weights)
     if values.size == 0:
         return math.nan
     order = np.argsort(values)
@@ -105,14 +120,13 @@ def weighted_quantile_errors(values, weights, qs, rng, n_boot=100, groups=None) 
 
     Every error is NaN when fewer than two distinct groups carry positive weight (without `groups`:
     fewer than two values with positive weight): the quantiles then rest on one system, and the sample
-    cannot tell how far they could be off.
+    cannot tell how far they could be off. ValueError if `values`, `weights` and `groups` differ in shape.
     """
-    values = np.asarray(values, dtype=float)
-    weights = np.asarray(weights, dtype=float)
+    values, weights = _values_and_weights(values, weights)
     n = values.size
     labels = np.arange(n) if groups is None else np.asarray(groups)
-    if groups is not None and labels.shape != (n,):
-        raise ValueError(f"groups has shape {labels.shape}, the values have shape {(n,)}")
+    if groups is not None and labels.shape != values.shape:
+        raise ValueError(f"groups has shape {labels.shape}, the values have shape {values.shape}")
     if np.unique(labels[weights > 0]).size < 2:
         return [math.nan] * len(qs)
     order = np.argsort(values)
@@ -246,15 +260,26 @@ def evaluate_strategy(
     n_realisations: int = 4,
     cuts: Cuts = Cuts(),
     mag_shift: float = 0.0,
-    chunk_size: int = 5000,
+    chunk_size: int = CHUNK_SIZE,
 ) -> StrategyResult:
     """Rates, yields and Δt_disc of `strategy` for the class in `sample`.
 
     Each realisation draws every kept system's phase in the strategy's cycle and the noise of every
     epoch from `rng`. `mag_shift` makes the whole class fainter by that many magnitudes. Systems are
     processed in chunks of at most `chunk_size`; the true flux, its noise and the epoch times of a
-    chunk are computed once and shared by its realisations. `sample` is only read.
+    chunk are computed once and shared by its realisations. `sample` is only read. The draws depend on
+    the sample and `chunk_size` but not on `strategy`, so two strategies evaluated with generators in
+    the same state give each system the same phases and standard-normal noise.
+
+    Raises
+    ------
+    ValueError
+        If `n_realisations` or `chunk_size` is less than 1.
     """
+    if n_realisations < 1:
+        raise ValueError(f"n_realisations must be at least 1, got {n_realisations}")
+    if chunk_size < 1:
+        raise ValueError(f"chunk_size must be at least 1, got {chunk_size}")
     n_kept, n_nights = sample.flux.shape[:2]
     brightness = 10.0 ** (-0.4 * mag_shift)
     # Per kept system, summed over realisations.

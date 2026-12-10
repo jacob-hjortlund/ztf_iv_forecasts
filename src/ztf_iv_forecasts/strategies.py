@@ -6,6 +6,7 @@ This module imports nothing from the simulation side, so the post-processing can
 from dataclasses import dataclass
 from itertools import product
 from math import log10
+from numbers import Integral
 
 import numpy as np
 
@@ -26,9 +27,21 @@ def _times(x: float) -> str:
 
 @dataclass(frozen=True)
 class Strategy:
+    """Nights between visits and exposure factor in each filter, and whether the filters are staggered.
+
+    Raises ValueError for a cadence that is not a positive whole number (an integer type, at least 1)
+    or an exposure factor that is not positive.
+    """
+
     cadence: tuple[int, int, int]
     exposures: tuple[float, float, float]
     staggered: bool
+
+    def __post_init__(self):
+        if not all(isinstance(c, Integral) and c >= 1 for c in self.cadence):
+            raise ValueError(f"every cadence must be a positive whole number of nights, got {self.cadence}")
+        if not all(n > 0 for n in self.exposures):
+            raise ValueError(f"every exposure factor must be positive, got {self.exposures}")
 
     def cost(self) -> float:
         return sum(n / c for n, c in zip(self.exposures, self.cadence))

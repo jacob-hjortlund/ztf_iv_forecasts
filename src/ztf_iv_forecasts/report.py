@@ -13,8 +13,13 @@ sample sizes are those of the sum, and its Δt_disc quantiles and their bootstra
 Δt_disc values of all the classes together, resampled by system.
 
 Run as ``python -m ztf_iv_forecasts.report``; it writes ``strategy_table.parquet``,
-``strategy_table.csv`` and ``report_meta.json``. Only numpy, pandas, pyarrow and the light modules
-are imported, so the report runs without the simulation stack.
+``strategy_table.csv`` and ``report_meta.json``. The command checks its arguments and the reduced
+files' footers before it loads anything, then writes ``report_meta.json`` before evaluating and again,
+with ``table_rows``, at the end. The record holds the arguments, the files read per class (name, seed,
+rows), the classes of ``conditions.SN_CLASSES`` without a file (``missing_classes``, also logged), the
+distinct ``reduce_commit`` and ``faint_margin`` of each class's files, this repository's commit and
+whether its tracked files are modified, the cuts, the chunk size and numpy's version. Only numpy,
+pandas, pyarrow and the light modules are imported, so the report runs without the simulation stack.
 """
 
 import argparse
@@ -22,8 +27,9 @@ import json
 import logging
 import math
 import re
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import fields
+from dataclasses import asdict, fields
 from pathlib import Path
 
 import numpy as np
@@ -31,8 +37,11 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from ztf_iv_forecasts.conditions import SN_CLASSES
+from ztf_iv_forecasts.identify import Cuts
 from ztf_iv_forecasts.rates import (
+    CHUNK_SIZE,
     DT_QUANTILES,
+    SAMPLE_COLUMNS,
     ReducedSample,
     StrategyResult,
     evaluate_strategy,
@@ -45,7 +54,11 @@ from ztf_iv_forecasts.strategies import REFERENCE, named_slices, strategy_grid
 
 logger = logging.getLogger(__name__)
 
+_PACKAGE_DIR = Path(__file__).resolve().parent
 _REDUCED_NAME = re.compile(r"(?P<sn_class>.+)_seed(?P<seed>\d+)_reduced\.parquet")
+_REDUCTION_KEYS = ("reduce_commit", "faint_margin")
+# The least faint margin a brightening --class-mag-shift may leave of the reduction's.
+MIN_FAINT_MARGIN_MAG = 0.5
 _LEAD_TIME_ARRAYS = ("dt_values", "dt_weights", "dt_groups")
 # The rates compared with the reference strategy's, and the columns of their ratios.
 _RATIOS = {"rate": "rate_rel", "rate_before_peak": "rate_before_peak_rel"}
@@ -60,38 +73,78 @@ _DT_COLUMNS = tuple(f"dt_q{round(100 * q)}" for q in DT_QUANTILES)  # dt_q16, dt
 
 
 def _reduced_files(reduced_dir) -> dict[str, list[Path]]:
-    """The reduced files in `reduced_dir` by class, in order of class name, each class's in order of seed."""
+    """The reduced files in `reduced_dir` by class, in order of class name, each class's in order of seed.
+
+    Raises FileNotFoundError if there is none, and ValueError for a file not named
+    ``<class>_seed<n>_reduced.parquet``.
+    """
     by_class = {}
     for path in Path(reduced_dir).glob("*_reduced.parquet"):
         match = _REDUCED_NAME.fullmatch(path.name)
         if match is None:
             raise ValueError(f"{path} is not named <class>_seed<n>_reduced.parquet")
         by_class.setdefault(match["sn_class"], []).append((int(match["seed"]), path))
+    if not by_class:
+        raise FileNotFoundError(f"no *_reduced.parquet file in {reduced_dir}")
     return {sn_class: [path for _, path in sorted(files)] for sn_class, files in sorted(by_class.items())}
 
 
-def _check_complete(path) -> None:
-    """Raise ValueError if `path` records, as ``num_samples`` in its schema metadata, a number of
-    simulated systems other than its number of rows. A file without that record is accepted."""
-    metadata = pq.read_metadata(path)
-    recorded = (metadata.metadata or {}).get(b"num_samples")
-    if recorded is not None and (num_samples := json.loads(recorded)) != metadata.num_rows:
-        raise ValueError(
-            f"{path} has {metadata.num_rows} rows but records num_samples = {num_samples}: "
-            "it does not hold every simulated system of its run"
-        )
+def _file_records(files) -> dict[str, list[dict]]:
+    """For each class of `files` (as ``_reduced_files`` gives them), each file's name, seed and number
+    of rows, and the ``reduce_commit`` and ``faint_margin`` of the reduction record in its schema
+    metadata (None where it has none). Only the parquet footers are read.
+
+    Raises ValueError for a file whose number of rows differs from the number of simulated systems it
+    records (``num_samples``): it does not hold every system of its run. A file without that record is
+    accepted.
+    """
+    records = {}
+    for sn_class, paths in files.items():
+        records[sn_class] = []
+        for path in paths:
+            metadata = pq.read_metadata(path)
+            recorded = {key.decode(): json.loads(value) for key, value in (metadata.metadata or {}).items()
+                        if key.decode() in ("num_samples", "reduce_commit", "faint_margin")}
+            num_samples = recorded.get("num_samples")
+            if num_samples is not None and num_samples != metadata.num_rows:
+                raise ValueError(
+                    f"{path} has {metadata.num_rows} rows but records num_samples = {num_samples}: "
+                    "it does not hold every simulated system of its run"
+                )
+            records[sn_class].append({
+                "name": path.name, "seed": int(_REDUCED_NAME.fullmatch(path.name)["seed"]), "rows": metadata.num_rows,
+                "reduce_commit": recorded.get("reduce_commit"), "faint_margin": recorded.get("faint_margin"),
+            })
+    return records
 
 
 def _load_class(paths) -> ReducedSample:
-    """The sample of one class's reduced files. Their concatenated frame is released on return."""
-    return ReducedSample.from_frame(load_reduced(paths))
+    """The sample of one class's reduced files, read in the columns it uses only. Their concatenated
+    frame is released on return."""
+    return ReducedSample.from_frame(load_reduced(paths, columns=list(SAMPLE_COLUMNS)))
+
+
+def _load_samples(files) -> dict[str, ReducedSample]:
+    """One sample per class of `files` (as ``_reduced_files`` gives them), read one class at a time.
+
+    Raises ValueError if a class's files hold rows of another class.
+    """
+    samples = {}
+    for sn_class, paths in files.items():
+        sample = _load_class(paths)
+        if sample.sn_class != sn_class:
+            raise ValueError(f"the files of class {sn_class} hold rows of class {sample.sn_class}: {paths}")
+        samples[sn_class] = sample
+        logger.info("%s: %d files, %d systems, %d kept", sn_class, len(paths), sample.n_total, len(sample.weight))
+    return samples
 
 
 def load_samples(reduced_dir) -> dict[str, ReducedSample]:
     """One sample per class from every ``*_reduced.parquet`` in `reduced_dir`, in order of class name.
 
     Every row of every seed of a class goes into its sample, since a rate divides by the number of all
-    simulated systems. The classes are read one at a time, so only one class's frame is held at once.
+    simulated systems. The classes are read one at a time, so only one class's frame is held at once,
+    and only the columns a sample uses are read.
 
     Raises
     ------
@@ -102,19 +155,8 @@ def load_samples(reduced_dir) -> dict[str, ReducedSample]:
         the ``num_samples`` in its schema metadata, or if its rows are of another class than its name.
     """
     files = _reduced_files(reduced_dir)
-    if not files:
-        raise FileNotFoundError(f"no *_reduced.parquet file in {reduced_dir}")
-    for paths in files.values():
-        for path in paths:
-            _check_complete(path)
-    samples = {}
-    for sn_class, paths in files.items():
-        sample = _load_class(paths)
-        if sample.sn_class != sn_class:
-            raise ValueError(f"the files of class {sn_class} hold rows of class {sample.sn_class}: {paths}")
-        samples[sn_class] = sample
-        logger.info("%s: %d files, %d systems, %d kept", sn_class, len(paths), sample.n_total, len(sample.weight))
-    return samples
+    _file_records(files)  # the check that each file is complete
+    return _load_samples(files)
 
 
 def _row(result: StrategyResult) -> dict:
@@ -200,7 +242,15 @@ def _rows(results, reference, seed, kept_counts, n_totals) -> list[dict]:
     return rows
 
 
-def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_mag_shift=None) -> pd.DataFrame:
+def _check_known(classes) -> None:
+    """Raise ValueError for a class that is not in ``conditions.SN_CLASSES``."""
+    unknown = sorted(set(classes) - set(SN_CLASSES))
+    if unknown:
+        raise ValueError(f"classes that are not in conditions.SN_CLASSES {SN_CLASSES}: {unknown}")
+
+
+def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_mag_shift=None,
+                chunk_size=CHUNK_SIZE) -> pd.DataFrame:
     """One row per slice, strategy and class, and per slice and strategy a row for the classes summed.
 
     `slices` maps a slice name to its list of strategies. A strategy in several slices is evaluated
@@ -220,6 +270,8 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     same systems. The reference's own rows have ratio 1 and error 0; all four are NaN where the
     reference's rate is 0.
 
+    `chunk_size` is that of ``evaluate_strategy``; it fixes the order of the random draws.
+
     Raises
     ------
     ValueError
@@ -228,9 +280,7 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     """
     if not samples:
         raise ValueError("no samples to evaluate")
-    unknown = sorted(set(samples) - set(SN_CLASSES))
-    if unknown:
-        raise ValueError(f"classes that are not in conditions.SN_CLASSES {SN_CLASSES}: {unknown}")
+    _check_known(samples)
     if num_jobs < 1:
         raise ValueError(f"num_jobs must be at least 1, got {num_jobs}")
     mag_shifts = dict(class_mag_shift or {})
@@ -243,8 +293,8 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     strategies = list(dict.fromkeys(s for members in slices.values() for s in members))
 
     def results_of(strategy):
-        return [evaluate_strategy(samples[sn_class], strategy, _class_rng(seed, sn_class),
-                                  n_realisations=n_realisations, mag_shift=mag_shifts.get(sn_class, 0.0))
+        return [evaluate_strategy(samples[sn_class], strategy, _class_rng(seed, sn_class), n_realisations=n_realisations,
+                                  mag_shift=mag_shifts.get(sn_class, 0.0), chunk_size=chunk_size)
                 for sn_class in classes]
 
     reference_results = results_of(REFERENCE)
@@ -277,6 +327,67 @@ def _class_mag_shift(text) -> tuple[str, float]:
         raise argparse.ArgumentTypeError(f"expected CLASS=MAG, got {text!r}") from None
 
 
+def _git(*args) -> str | None:
+    """The output of ``git <args>`` run in this package's directory, or None if git fails."""
+    try:
+        out = subprocess.run(["git", *args], cwd=_PACKAGE_DIR, capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return out.stdout.strip()
+
+
+def _code_version() -> dict:
+    """This repository's commit and whether its tracked files are modified; None for both if this
+    package is not in a git checkout that tracks it."""
+    if _git("ls-files", "--error-unmatch", "__init__.py") is None:
+        return {"commit": None, "dirty": None}
+    status = _git("status", "--porcelain", "--untracked-files=no")
+    return {"commit": _git("rev-parse", "HEAD") or None, "dirty": None if status is None else bool(status)}
+
+
+def _reductions(records) -> dict[str, dict[str, list]]:
+    """For each class, the distinct ``reduce_commit`` and ``faint_margin`` of its files, in order of
+    seed; a warning is logged for a class whose files mix more than one."""
+    reductions = {}
+    for sn_class, files in records.items():
+        reductions[sn_class] = {key: list(dict.fromkeys(f[key] for f in files)) for key in _REDUCTION_KEYS}
+        for key, values in reductions[sn_class].items():
+            if len(values) > 1:
+                logger.warning("the reduced files of %s mix %d values of %s: %s", sn_class, len(values), key, values)
+    return reductions
+
+
+def _brightening_errors(mag_shifts, reductions) -> list[str]:
+    """Check each brightening shift against the faint margin of its class's reduction.
+
+    The reduction kept the systems brighter than the deepest depth plus its faint margin, so a class
+    made brighter by more than that margin less ``MIN_FAINT_MARGIN_MAG`` could gain detectable systems
+    that were dropped. A warning gives the margin that remains (the smallest the class's files record,
+    plus the shift); the result lists the classes for which it is below ``MIN_FAINT_MARGIN_MAG``.
+    """
+    errors = []
+    for sn_class, shift in sorted(mag_shifts.items()):
+        if shift >= 0:
+            continue
+        margins = [m for m in reductions[sn_class]["faint_margin"] if m is not None]
+        if not margins:
+            logger.warning("%s is made %.2f mag brighter, but its files record no faint margin: the margin that "
+                           "remains cannot be checked", sn_class, -shift)
+            continue
+        remaining = min(margins) + shift
+        logger.warning("%s is made %.2f mag brighter: %.2f mag of the reduction's faint margin of %.2f mag remains",
+                       sn_class, -shift, remaining, min(margins))
+        if remaining < MIN_FAINT_MARGIN_MAG:
+            errors.append(f"--class-mag-shift {sn_class}={shift:g} leaves {remaining:.2f} mag of the faint margin "
+                          f"of {min(margins):g} mag, less than {MIN_FAINT_MARGIN_MAG} mag: systems the reduction "
+                          "dropped could then be detectable")
+    return errors
+
+
+def _write_meta(out, meta) -> None:
+    (out / "report_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+
+
 def main(argv=None):
     available = named_slices()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -285,38 +396,68 @@ def main(argv=None):
     parser.add_argument("--seed", required=True, type=int)
     which = parser.add_mutually_exclusive_group()
     which.add_argument("--slices", nargs="+", choices=list(available),
-                       help="named slices, evaluated in the order of these choices (default: all)")
+                       help="named slices (default: all); they are evaluated in the standard order of these "
+                            "choices, whatever order they are typed in")
     which.add_argument("--full-grid", action="store_true", help="every strategy of the grid, as the slice 'grid'")
-    parser.add_argument("--n-realisations", type=int, default=4)
+    parser.add_argument("--n-realisations", type=int, default=4, help="realisations of each system's phase and noise")
     parser.add_argument("--num-jobs", type=int, default=1, help="threads evaluating strategies")
+    parser.add_argument("--chunk-size", type=int, default=CHUNK_SIZE,
+                        help="systems evaluated at once by a thread; it fixes the random draws (default: %(default)s)")
     parser.add_argument("--class-mag-shift", type=_class_mag_shift, action="append", default=[], metavar="CLASS=MAG",
-                        help="make a class fainter by MAG magnitudes; repeatable")
+                        help="make a class fainter by MAG magnitudes (brighter if negative); repeatable")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
+    # Everything that can be checked is checked before a sample is loaded.
+    for option in ("n_realisations", "num_jobs", "chunk_size"):
+        if getattr(args, option) < 1:
+            parser.error(f"--{option.replace('_', '-')} must be at least 1, got {getattr(args, option)}")
+    files = _reduced_files(args.reduced)
+    _check_known(files)
+    mag_shifts = dict(args.class_mag_shift)
+    without_files = sorted(set(mag_shifts) - set(files))
+    if without_files:
+        parser.error(f"--class-mag-shift names classes without reduced files in {args.reduced}: {without_files}")
+    records = _file_records(files)
+    reductions = _reductions(records)
+    errors = _brightening_errors(mag_shifts, reductions)
+    if errors:
+        parser.error("; ".join(errors))
+    missing_classes = [sn_class for sn_class in SN_CLASSES if sn_class not in files]
+    if missing_classes:
+        logger.warning("no reduced file for %s: the row of the classes summed leaves them out",
+                       ", ".join(missing_classes))
     if args.full_grid:
         slices = {"grid": strategy_grid()}
     else:
         chosen = args.slices or list(available)
         slices = {name: strategies for name, strategies in available.items() if name in chosen}
-    mag_shifts = dict(args.class_mag_shift)
-    samples = load_samples(args.reduced)
-    table = build_table(samples, slices, seed=args.seed, n_realisations=args.n_realisations,
-                        num_jobs=args.num_jobs, class_mag_shift=mag_shifts)
 
     args.out.mkdir(parents=True, exist_ok=True)
-    table.to_parquet(args.out / "strategy_table.parquet", index=False)
-    table.to_csv(args.out / "strategy_table.csv", index=False)
     meta = {
         **vars(args),
         "reduced": str(args.reduced),
         "out": str(args.out),
         "slices": list(slices),
         "class_mag_shift": mag_shifts,
-        "classes": list(samples),
-        "rows_per_class": {sn_class: sample.n_total for sn_class, sample in samples.items()},
+        "classes": list(files),
+        "missing_classes": missing_classes,
+        "rows_per_class": {sn_class: sum(f["rows"] for f in class_files) for sn_class, class_files in records.items()},
+        "files": {sn_class: [{key: f[key] for key in ("name", "seed", "rows")} for f in class_files]
+                  for sn_class, class_files in records.items()},
+        "reductions": reductions,
+        **_code_version(),
+        "cuts": asdict(Cuts()),
+        "numpy_version": np.__version__,
     }
-    (args.out / "report_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    _write_meta(args.out, meta)  # written before evaluating, so that an interrupted run leaves its record
+
+    samples = _load_samples(files)
+    table = build_table(samples, slices, seed=args.seed, n_realisations=args.n_realisations, num_jobs=args.num_jobs,
+                        class_mag_shift=mag_shifts, chunk_size=args.chunk_size)
+    table.to_parquet(args.out / "strategy_table.parquet", index=False)
+    table.to_csv(args.out / "strategy_table.csv", index=False)
+    _write_meta(args.out, {**meta, "table_rows": len(table)})
     print(args.out)
 
 

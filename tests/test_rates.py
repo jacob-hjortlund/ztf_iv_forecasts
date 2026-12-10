@@ -224,3 +224,24 @@ def test_chunking_does_not_change_the_answer_for_a_bright_sample():
     a = evaluate_strategy(s, NIGHTLY, np.random.default_rng(3), chunk_size=2)
     b = evaluate_strategy(s, NIGHTLY, np.random.default_rng(3), chunk_size=100)
     assert a.rate == pytest.approx(b.rate) and a.dt_q50 == pytest.approx(b.dt_q50)
+
+
+def test_arguments_that_cannot_give_an_answer_are_refused():
+    s = _sample(_row(2.0, 15.0, 30))
+    for bad in ({"n_realisations": 0}, {"n_realisations": -2}, {"chunk_size": 0}):
+        with pytest.raises(ValueError, match=next(iter(bad))):
+            evaluate_strategy(s, NIGHTLY, np.random.default_rng(0), **bad)
+    rng = np.random.default_rng(0)
+    with pytest.raises(ValueError, match="shape"):
+        weighted_quantile(np.ones(3), np.ones(4), 0.5)
+    with pytest.raises(ValueError, match="shape"):
+        weighted_quantile_se(np.ones(3), np.ones(4), 0.5, rng)
+    with pytest.raises(ValueError, match="shape"):
+        weighted_quantile_errors(np.ones(3), np.ones(3), (0.5,), rng, groups=np.zeros(2))
+
+
+def test_systems_are_evaluated_five_hundred_at_a_time_by_default():
+    s = _sample(*[_row(1.0 + i, 20.3, 20) for i in range(600)])
+    rate_spec = [evaluate_strategy(s, NIGHTLY, np.random.default_rng(1), n_realisations=1, **size).rate_spec
+                 for size in ({}, {"chunk_size": 500}, {"chunk_size": 5000})]
+    assert rate_spec[0] == rate_spec[1] != rate_spec[2]          # the chunks fix the order of the draws
