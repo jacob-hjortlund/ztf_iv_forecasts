@@ -228,6 +228,7 @@ def test_the_written_summary_ends_with_the_convergence_of_the_identifiable_rate(
     assert text.index("Failure gate: FAIL") < heading < text.index("### Ia") < text.index("### II")
     assert text.count("| " + " | ".join(_CONVERGENCE_COLUMNS) + " |") == 2
     assert text.index("### II") < text.index("How to read this") and "have not been drawn yet" in text
+    assert "a single drawn system is inflating the direct estimate" in text.split("How to read this")[1]
     cells = [c.strip() for line in text.splitlines() if line.startswith("|") for c in line.split("|")]
     assert "nan" not in cells                              # the survival function was passed
     # The pool holds the magnifications of both classes, not only of the class summarised.

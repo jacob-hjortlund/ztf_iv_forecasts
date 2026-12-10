@@ -286,7 +286,8 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
         "an approximation: it assumes one magnification distribution for every lens, attaches a mu^-2 tail "
         "beyond the pooled sample, and takes the summed peak of the images as the total magnification "
         "times one image's peak. A direct rate well below the marginalised one means that the rare events "
-        "that carry the rate have not been drawn yet.",
+        "that carry the rate have not been drawn yet. A direct rate well above the marginalised one, together "
+        "with a large top_share_bright, means that a single drawn system is inflating the direct estimate.",
         "",
     ]
     Path(out_path).write_text("\n".join(lines))
