@@ -53,13 +53,13 @@ class and for the classes summed, from 89 distinct strategies in four slices.
   of standard exposures per night; a strategy's area is 15,000 deg² divided by the sum over filters
   of exposure factor over cadence, capped at 17,400 deg², and its "budget used" is the share of
   the nightly time it uses.
-- **The slices.** `cadence_only`: the three filters at a common cadence of 1 to 7 nights, one
-  exposure per visit (the effect of cadence alone, compared per area). `common`: the same cadences,
-  each using the whole nightly time: up to 3 nights at one exposure per visit over a smaller area,
-  from 4 nights at the capped area of 17,400 deg² with the smallest common exposure factor that
-  uses the whole time (the effect of cadence at fixed telescope time). `one_filter`: one filter's
-  cadence and exposures varied, the other two as in the reference. `area_depth`: one to four
-  exposures per visit at cadences of 2 and 3 nights, so that depth is traded against area.
+- **The slices.** `cadence_only`: the three filters at a common cadence of 1, 2, 3, 4, 5 or 7
+  nights, one exposure per visit (the effect of cadence alone, compared per area). `common`: the
+  same cadences, each using the whole nightly time: up to 3 nights at one exposure per visit over a
+  smaller area, from 4 nights at the capped area of 17,400 deg² with the smallest common exposure
+  factor that uses the whole time (the effect of cadence at fixed telescope time). `one_filter`:
+  one filter's cadence and exposures varied, the other two as in the reference. `area_depth`: one
+  to four exposures per visit at cadences of 2 and 3 nights, so that depth is traded against area.
 - **Identification.** An epoch is a detection when its signal-to-noise ratio is above 5. A system
   is identified at the first detection at which it has at least 5 detections, in at least 2
   filters, spanning at least 5 days, and including one whose magnitude minus the lens galaxy's
@@ -245,8 +245,7 @@ The abstracts' numbers and selections are taken from `docs/pilot/literature-abst
 they were copied from arXiv on 10 December 2026; nothing here is added from memory. The two
 papers use different selections from each other and from this project, so only the order of
 magnitude is compared. Our reference strategy observes g, r and i every third night over
-15,000 deg² with one exposure per
-visit, and identifies systems by the criterion above.
+15,000 deg² with one exposure per visit, and identifies systems by the criterion above.
 
 | source | selection | SN Ia per year | core collapse per year | total per year |
 | --- | --- | --- | --- | --- |
@@ -270,13 +269,13 @@ with their errors added in quadrature.)
   differently. Type II: 0.024 ± 0.015 per year against 2.76 + 0.31 = 3.07 for IIP and IIL in
   Goldstein et al., about 130 times lower, two orders of magnitude. Ib, Ic and Ic-BL together:
   0.010 ± 0.003 against 0.36 for Ib/c, about 36 times lower, more than an order of magnitude.
-  IIn: 0.51 ± 0.30 against at least 3.75, at least 7 times lower. Half
-  of our core-collapse total is type IIb (0.64 ± 0.48, from 1.8 effective systems), a class the
-  abstract of Goldstein et al. does not list and whose rate here is a product of the luminosity
-  tail described under "Known limitations". The pilot summary's cross-check suggests that the
-  direct type II rate is low because the rare events that carry it have not been drawn yet (its
-  marginalised bright rate is 8 times its direct one), but even 8 times our type II yield would be
-  more than an order of magnitude below Goldstein et al. This note adjusts nothing.
+  IIn: 0.51 ± 0.30 against at least 3.75, at least 7 times lower. Half of our core-collapse total
+  is type IIb (0.64 ± 0.48, from 1.8 effective systems), a class the abstract of Goldstein et al.
+  does not list and whose rate here is a product of the luminosity tail described under "Known
+  limitations". The pilot summary's cross-check suggests that the direct type II rate is low
+  because the rare events that carry it have not been drawn yet (its marginalised bright rate is 8
+  times its direct one), but even 8 times our type II yield would be more than an order of
+  magnitude below Goldstein et al. This note adjusts nothing.
 - The abstract of Sagués Carracedo et al. also notes that ZTF was expected to detect more than one
   lensed supernova per year and that only one was identified in its first four years.
 
@@ -368,9 +367,9 @@ note under each figure repeats the reference strategy's effective sample sizes f
   | Ic-BL | 0.07 / 0.01 / 0.00 | -18.1 (-16.79) | SN 2006aj, 0.96 |
 
   For II, IIb, Ib and Ic about a third or more of the marginalised bright rate comes from draws
-  more than 2 r.m.s. brighter than the class mean. For IIb about half comes from beyond 3 r.m.s.,
-  at peak magnitudes (M_R about -20.6 at the median) 2.8 r.m.s. brighter than the class mean of
-  -16.69.
+  more than 2 r.m.s. brighter than the class mean. For IIb about half comes from beyond 3 r.m.s.;
+  the median contributing system has a peak M_R of about -20.6, 2.8 r.m.s. brighter than the class
+  mean of -16.69.
 
   Two classes rest on one template each: SN 2011fu for IIb (0.89 of the marginalised bright rate)
   and SN 2006aj for Ic-BL (0.96). Both are far brighter in the rest-frame near ultraviolet than the
@@ -399,9 +398,10 @@ note under each figure repeats the reference strategy's effective sample sizes f
   rates are sensitive to the same tail to a lesser degree. Whether to truncate the luminosity
   scatter (for example at 2 or 2.5 r.m.s.) or to use another form is a modelling decision for the
   project's author; this note changes nothing. The IIb shares themselves rest on few systems (the
-  marginalised effective sample of IIb is about 7.5, and one system carries about a third of it),
-  so they are indicative. This is also why the cross-check of the pilot summary does not converge
-  for IIb: with the magnification marginalised, what remains is the rare bright luminosity draw.
+  marginalised effective sample of IIb is about 7.5, and one system carries about a third (0.36) of
+  the marginalised rate), so they are indicative. This is also why the cross-check of the pilot
+  summary does not converge for IIb: with the magnification marginalised, what remains is the rare
+  bright luminosity draw.
 
 ## Running this at production size
 

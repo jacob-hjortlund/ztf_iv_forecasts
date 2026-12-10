@@ -3,11 +3,15 @@ template correction applied as the model uses them, and the phase of each peak. 
 the other IIb templates in docs/pilot/pilot-results.md. Run from the repository root as
 `PYTHONPATH=src python docs/pilot/analysis/iib_templates.py` (it needs the sncosmo templates, not runs/pilot).
 """
-import sys, warnings
-import numpy as np, sncosmo
-sys.path.insert(0, "src")
+import warnings
+
+import numpy as np
+
 from ztf_iv_forecasts import sources_cc as sc
+
 warnings.simplefilter("ignore")
+
+
 def band_peak(src, lo, hi):
     """Peak AB mag (at 10 pc, default amplitude) in a top-hat rest-frame band lo..hi Angstrom, and its phase."""
     wave = np.linspace(lo, hi, 60)
@@ -18,6 +22,8 @@ def band_peak(src, lo, hi):
     m = -2.5 * np.log10(fnu) - 48.6
     k = np.argmin(m)
     return m[k], ph[k]
+
+
 for cls in ["IIb", "II", "Ib"]:
     names = sc.templates_for_class(cls)
     cal = sc.calibrate_class(cls)

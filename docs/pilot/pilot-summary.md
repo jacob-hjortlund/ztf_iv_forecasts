@@ -229,8 +229,8 @@ every one has `top_share_bright` above 0.2 and `ess_bright` below 6, and three o
 and Ib) jump by many times the error of the earlier row between rows.
 
 - II: `top_share_bright` 0.30, `ess_bright` 5.5. One system carried the whole bright rate with
-  1 and 2 rounds (`top_share_bright` 1), so the rate roughly halved as the sample doubled (0.0137, 0.0069,
-  0.0042) until more bright systems appeared in rounds 5 to 8 (0.0090 ± 0.0038).
+  1 and 2 rounds (`top_share_bright` 1), so the rate roughly halved as the sample doubled (0.0137,
+  0.0069, 0.0042) until more bright systems appeared in rounds 5 to 8 (0.0090 ± 0.0038).
 - IIb: `top_share_bright` 0.38, `ess_bright` 4.1. The rate moved from 0.0025 ± 0.0020 with 2
   rounds to 0.052 ± 0.029 with 4, 25 times the earlier error, and is 0.078 ± 0.039 with 8.
 - IIn: `top_share_bright` 0.34, `ess_bright` 5.0, lower than the 8.4 of the first round alone. The
@@ -317,11 +317,11 @@ weight; a trial on 20 lens systems of this project's population, outside the rep
 system at minima of 10 and 30 at about the cost of an ordinary draw, and found that at a minimum of 30
 a Monte Carlo estimate of the region's area is a median of 4.5% smaller than the area from the
 region's outline, and up to 27% smaller for single systems, so the weights should use the Monte Carlo
-estimate there). For the core-collapse classes the luminosity draw
-needs the same treatment (a draw weighted towards bright supernovae, with exact weights), or the tail
-must be bounded, because after the magnification it is the rare bright draw that carries the rate.
-Without these changes, a direct production run needs, for an effective sample of about a thousand
-bright systems, a few times 10⁵ systems for SN Ia, where the effective sample has grown in proportion
-to the number simulated (about 3 per 1,000 systems), and for each core-collapse class several times
-10⁶ to 10⁷ or more: simple scaling gives 2.9 × 10⁶ (II) to 5.9 × 10⁶ (Ib), but their effective
-samples have grown more slowly than the number simulated, so scaling is not reliable there.
+estimate there). For the core-collapse classes the luminosity draw needs the same treatment (a draw
+weighted towards bright supernovae, with exact weights), or the tail must be bounded, because after
+the magnification it is the rare bright draw that carries the rate. Without these changes, a direct
+production run needs, for an effective sample of about a thousand bright systems, a few times 10⁵
+systems for SN Ia, where the effective sample has grown in proportion to the number simulated (about
+3 per 1,000 systems), and for each core-collapse class several times 10⁶ to 10⁷ or more: simple
+scaling gives 2.9 × 10⁶ (II) to 5.9 × 10⁶ (Ib), but their effective samples have grown more slowly
+than the number simulated, so scaling is not reliable there.
