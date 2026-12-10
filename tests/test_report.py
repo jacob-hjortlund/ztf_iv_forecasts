@@ -10,7 +10,7 @@ import pytest
 
 from ztf_iv_forecasts.conditions import SN_CLASSES
 from ztf_iv_forecasts.noise import mag_to_flux
-from ztf_iv_forecasts.rates import ReducedSample, evaluate_strategy
+from ztf_iv_forecasts.rates import DT_QUANTILES, ReducedSample, evaluate_strategy, weighted_quantile_errors
 from ztf_iv_forecasts.report import build_table, load_samples, main
 from ztf_iv_forecasts.strategies import Strategy, named_slices
 
@@ -96,6 +96,44 @@ def test_strategies_that_differ_only_in_a_filter_without_epochs_give_identical_r
         pd.testing.assert_frame_equal(ra[cols], rb[cols])
 
 
+def test_the_summed_row_combines_the_diagnostics_of_its_classes(noisy):
+    samples = load_samples(noisy)
+    strategy = Strategy((1, 2, 3), (2, 1, 1), False)
+    table = build_table(samples, {"x": [strategy]}, seed=2).set_index("sn_class")
+    ia, iin, both = (table.loc[c] for c in ("Ia", "IIn", "all"))
+    assert both.notna().all()                                       # every column of the summed row is set
+    for rate, ess in (("rate", "ess"), ("rate_spec", "ess_spec"), ("rate_before_peak", "ess_before_peak")):
+        r, e = np.array([ia[rate], iin[rate]]), np.array([ia[ess], iin[ess]])
+        assert both[ess] == pytest.approx(r.sum() ** 2 / (r**2 / e).sum())
+    # The Kish value of the sum over every system of both classes, each weighted by its contribution.
+    contributions = []
+    for sn_class in ("IIn", "Ia"):
+        r = evaluate_strategy(samples[sn_class], strategy, np.random.default_rng([2, SN_CLASSES.index(sn_class)]))
+        contributions.append(np.bincount(r.dt_groups, weights=r.dt_weights))
+    x = np.concatenate(contributions)
+    assert both["ess"] == pytest.approx(x.sum() ** 2 / (x**2).sum())
+    assert both["n_identified"] == ia["n_identified"] + iin["n_identified"] == (x > 0).sum()
+    assert both["top_share"] == pytest.approx(x.max() / x.sum())
+    for name in ("yield_per_year", "yield_spec_per_year", "yield_before_peak_per_year"):
+        assert both[f"{name}_se"] == pytest.approx(np.hypot(ia[f"{name}_se"], iin[f"{name}_se"]))
+
+
+def test_the_summed_row_bootstraps_with_its_documented_generator(noisy):
+    samples = load_samples(noisy)
+    strategy = SLICES["test"][1]
+    table = build_table(samples, {"x": [strategy]}, seed=6).set_index("sn_class")
+    results = [evaluate_strategy(samples[c], strategy, np.random.default_rng([6, SN_CLASSES.index(c)]))
+               for c in ("IIn", "Ia")]                                  # the classes in order of name
+    values = np.concatenate([r.dt_values for r in results])
+    weights = np.concatenate([r.dt_weights for r in results])
+    groups = np.concatenate([results[0].dt_groups, results[1].dt_groups + len(samples["IIn"].weight)])
+    expected = weighted_quantile_errors(values, weights, DT_QUANTILES, np.random.default_rng([6, len(SN_CLASSES)]),
+                                        groups=groups)
+    np.testing.assert_array_equal(table.loc["all", ["dt_q16_se", "dt_q50_se", "dt_q84_se"]].to_numpy(float), expected)
+    ungrouped = weighted_quantile_errors(values, weights, DT_QUANTILES, np.random.default_rng([6, len(SN_CLASSES)]))
+    assert not np.array_equal(expected, ungrouped)
+
+
 def test_a_class_outside_the_known_classes_is_refused(tmp_path):
     _write(tmp_path, "Iax", 1, [15.0], [1.0])
     with pytest.raises(ValueError, match="Iax"):
@@ -139,7 +177,10 @@ def test_table_rows_and_the_sum_over_classes(reduced):
     assert np.isnan(nightly.loc["IIn", "dt_q50"])
     assert nightly.loc["all", "rate"] == pytest.approx(nightly.loc["Ia", "rate"])
     assert nightly.loc["all", "rate_se"] == pytest.approx(nightly.loc["Ia", "rate_se"])
-    assert nightly.loc["all", "n_total"] == 7 and np.isnan(nightly.loc["all", "ess"])
+    # Only Ia has a positive rate, so the summed row's effective sample sizes are Ia's.
+    assert nightly.loc["all", "n_total"] == 7 and nightly.loc["all", "ess"] == pytest.approx(nightly.loc["Ia", "ess"])
+    assert nightly.loc["all", "ess_before_peak"] == pytest.approx(nightly.loc["Ia", "ess_before_peak"])
+    assert nightly.loc["all", "n_identified"] == nightly.loc["Ia", "n_identified"] == 2
     assert nightly.loc["all", "dt_q50"] == pytest.approx(nightly.loc["Ia", "dt_q50"])
     assert nightly.loc["all", "yield_per_year"] == pytest.approx(nightly.loc["Ia", "rate"] * 5.0)
 
@@ -155,6 +196,10 @@ def test_the_table_is_reproducible_and_independent_of_the_number_of_jobs(reduced
 def test_a_class_brightness_shift_is_applied(reduced):
     table = build_table(load_samples(reduced), {"test": SLICES["test"][:1]}, seed=1, class_mag_shift={"Ia": 30.0})
     assert (table["rate"] == 0.0).all()
+    # No class has a positive rate: the summed row has no effective sample size and no largest share.
+    summed = table[table["sn_class"] == "all"].iloc[0]
+    assert np.isnan(summed[["ess", "ess_spec", "ess_before_peak", "top_share"]].to_numpy(float)).all()
+    assert summed["n_identified"] == 0
 
 
 def test_per_area_rows_have_no_yield_and_a_strategy_in_two_slices_agrees(reduced):
@@ -196,12 +241,12 @@ def _one_bright_system_of_two(sn_class, t_peak):
 
 
 def test_the_sum_over_classes_adds_errors_in_quadrature_and_resamples_the_systems_of_every_class():
-    # One kept system per class, so each class's lead-time error is 0. The two systems peak ten days
-    # apart: given the same bootstrap label (both are system 0 of their class) the sum's error would be
-    # 0 too.
+    # One kept system per class, so each class's lead-time error cannot be estimated (NaN). The two systems
+    # peak ten days apart: given the same bootstrap label (both are system 0 of their class) the sum would
+    # rest on one system too, and its error would be NaN as well.
     samples = {"Ia": _one_bright_system_of_two("Ia", 60310.0), "IIn": _one_bright_system_of_two("IIn", 60320.0)}
     table = build_table(samples, {"test": SLICES["test"][:1]}, seed=1).set_index("sn_class")
-    assert table.loc["Ia", "dt_q50_se"] == 0.0 and table.loc["IIn", "dt_q50_se"] == 0.0
+    assert np.isnan(table.loc["Ia", "dt_q50_se"]) and np.isnan(table.loc["IIn", "dt_q50_se"])
     assert table.loc["all", "dt_q50_se"] > 0.0
     ia, iin, both = (table.loc[c] for c in ("Ia", "IIn", "all"))
     assert ia["rate_se"] > 0.0 and iin["rate_se"] > 0.0
@@ -211,12 +256,13 @@ def test_the_sum_over_classes_adds_errors_in_quadrature_and_resamples_the_system
 
 def test_the_sum_over_classes_resamples_a_system_with_all_its_realisations():
     # Every seventh night: the system's lead time depends on its phase, which each realisation draws anew.
-    # Its realisations resampled as one system, the error of the sum is 0, as is the class's.
+    # Its realisations resampled as one system, the sum rests on one system and its error is NaN, as is
+    # the class's; resampled as twelve independent entries, it would be positive.
     weekly = Strategy((7, 7, 7), (1, 1, 1), False)
     table = build_table({"Ia": _one_bright_system_of_two("Ia", 60310.0)}, {"test": [weekly]}, seed=1,
                         n_realisations=12).set_index("sn_class")
     assert table.loc["all", "dt_q16"] < table.loc["all", "dt_q84"]
-    assert table.loc["Ia", "dt_q50_se"] == 0.0 and table.loc["all", "dt_q50_se"] == 0.0
+    assert np.isnan(table.loc["Ia", "dt_q50_se"]) and np.isnan(table.loc["all", "dt_q50_se"])
 
 
 def test_each_class_row_is_evaluate_strategy_with_its_documented_generator(reduced):
@@ -226,7 +272,8 @@ def test_each_class_row_is_evaluate_strategy_with_its_documented_generator(reduc
     # The class's generator, the same for every strategy: keyed on the seed and the class's place in SN_CLASSES.
     expected = evaluate_strategy(samples["Ia"], strategy, np.random.default_rng([5, SN_CLASSES.index("Ia")]))
     row = table[(table["label"] == strategy.label()) & (table["sn_class"] == "Ia")].iloc[0]
-    cols = ["rate", "rate_before_peak", "dt_q16", "dt_q50", "dt_q84", "dt_q16_se", "dt_q50_se", "dt_q84_se"]
+    cols = ["rate", "rate_before_peak", "ess", "ess_spec", "ess_before_peak", "n_identified", "top_share",
+            "yield_per_year_se", "dt_q16", "dt_q50", "dt_q84", "dt_q16_se", "dt_q50_se", "dt_q84_se"]
     np.testing.assert_array_equal(row[cols].to_numpy(dtype=float), [getattr(expected, c) for c in cols])
 
 

@@ -92,52 +92,67 @@ def weighted_quantile(values, weights, q) -> float:
     return _quantile_of_sorted(values[order], np.cumsum(weights[order]), q)
 
 
-def weighted_quantile_se(values, weights, q, rng, n_boot=100, groups=None) -> float:
-    """The bootstrap standard error of ``weighted_quantile``; NaN when there are no values.
+def weighted_quantile_errors(values, weights, qs, rng, n_boot=100, groups=None) -> list[float]:
+    """The bootstrap standard errors of ``weighted_quantile`` at each of `qs`, from one set of resamplings.
 
-    The sample standard deviation (ddof=1) of the quantile over `n_boot` resamplings with
-    replacement. `groups` gives an integer label per value, and the independent units resampled
-    are the groups: each resampling draws as many groups as there are distinct labels, and a group
-    drawn k times brings all its values k times. Without `groups` every value is its own group.
-    A resampling is drawn as the number of times each group is picked, which multiplies the
-    weights of its values, so the values are sorted only once.
+    Each error is the sample standard deviation (ddof=1) of its quantile over the same `n_boot`
+    resamplings with replacement. `groups` gives an integer label per value, and the independent units
+    resampled are the groups: each resampling draws as many groups as there are distinct labels, and a
+    group drawn k times brings all its values k times. Without `groups` every value is its own group.
+    A resampling is drawn as the number of times each group is picked, which multiplies the weights of
+    its values, so the values are sorted only once.
+
+    Every error is NaN when fewer than two distinct groups carry positive weight (without `groups`:
+    fewer than two values with positive weight): the quantiles then rest on one system, and the sample
+    cannot tell how far they could be off.
     """
     values = np.asarray(values, dtype=float)
     weights = np.asarray(weights, dtype=float)
     n = values.size
-    if n == 0:
-        return math.nan
+    labels = np.arange(n) if groups is None else np.asarray(groups)
+    if groups is not None and labels.shape != (n,):
+        raise ValueError(f"groups has shape {labels.shape}, the values have shape {(n,)}")
+    if np.unique(labels[weights > 0]).size < 2:
+        return [math.nan] * len(qs)
     order = np.argsort(values)
     values, weights = values[order], weights[order]
     if groups is None:
         group_of, n_groups = None, n
     else:
-        groups = np.asarray(groups)
-        if groups.shape != (n,):
-            raise ValueError(f"groups has shape {groups.shape}, the values have shape {(n,)}")
-        _, group_of = np.unique(groups[order], return_inverse=True)  # each value's group, from 0
+        _, group_of = np.unique(labels[order], return_inverse=True)  # each value's group, from 0
         n_groups = int(group_of.max()) + 1
-    boot = np.empty(n_boot)
+    boot = np.empty((len(qs), n_boot))  # one row per quantile
     for b in range(n_boot):
         picks = np.bincount(rng.integers(0, n_groups, size=n_groups), minlength=n_groups)
         if group_of is not None:
             picks = picks[group_of]
-        boot[b] = _quantile_of_sorted(values, np.cumsum(weights * picks), q)
+        cum_weights = np.cumsum(weights * picks)
+        boot[:, b] = [_quantile_of_sorted(values, cum_weights, q) for q in qs]
     # Measured from the first resampling, so that resamplings that all agree give exactly 0.
-    return float(np.std(boot - boot[0], ddof=1))
+    return [float(np.std(row - row[0], ddof=1)) for row in boot]
+
+
+def weighted_quantile_se(values, weights, q, rng, n_boot=100, groups=None) -> float:
+    """The bootstrap standard error of ``weighted_quantile`` at one quantile `q`; see
+    ``weighted_quantile_errors``, of which this is the one-quantile form."""
+    return weighted_quantile_errors(values, weights, (q,), rng, n_boot, groups)[0]
 
 
 @dataclass
 class StrategyResult:
     """One strategy's outcome for one class.
 
-    Rates are per 1000 deg^2 per year, with their Monte Carlo errors (``_se``); ``ess`` is the
-    effective sample size of the identification rate. Yields are per year over ``area_deg2``, and
-    NaN when the strategy leaves telescope time unused (``uses_budget`` false). ``dt_values`` holds
-    Δt_disc (days) for every identified system and realisation, with ``dt_weights`` summing to the
-    rate over SR_PER_1000_DEG2 and ``dt_groups`` giving each entry's system, as its index among the
-    sample's kept systems. ``dt_q16``, ``dt_q50`` and ``dt_q84`` are the weighted quantiles of
-    Δt_disc, with errors from a bootstrap over systems.
+    Rates are per 1000 deg^2 per year, with their Monte Carlo errors (``_se``); ``ess``,
+    ``ess_spec`` and ``ess_before_peak`` are the effective sample sizes of the identification,
+    spectroscopic and before-peak rates (0 when the rate is 0). ``n_identified`` is the number of
+    systems identified in at least one realisation, and ``top_share`` the largest share of the
+    identification rate that a single system carries (NaN when the rate is 0). Yields are per year
+    over ``area_deg2``, with their errors, and NaN when the strategy leaves telescope time unused
+    (``uses_budget`` false). ``dt_values`` holds Δt_disc (days) for every identified system and
+    realisation, with ``dt_weights`` summing to the rate over SR_PER_1000_DEG2 and ``dt_groups``
+    giving each entry's system, as its index among the sample's kept systems. ``dt_q16``, ``dt_q50``
+    and ``dt_q84`` are the weighted quantiles of Δt_disc, with errors from a bootstrap over systems
+    (NaN when fewer than two systems are identified).
     """
 
     sn_class: str
@@ -156,9 +171,16 @@ class StrategyResult:
     rate_before_peak: float
     rate_before_peak_se: float
     ess: float
+    ess_spec: float
+    ess_before_peak: float
+    n_identified: int
+    top_share: float
     yield_per_year: float
+    yield_per_year_se: float
     yield_spec_per_year: float
+    yield_spec_per_year_se: float
     yield_before_peak_per_year: float
+    yield_before_peak_per_year_se: float
     dt_q16: float
     dt_q50: float
     dt_q84: float
@@ -237,8 +259,10 @@ def evaluate_strategy(
 
     n_total = sample.n_total
     rate, rate_se, ess = _rate(sample.weight, identified / n_realisations, n_total)
-    rate_spec, rate_spec_se, _ = _rate(sample.weight, spectroscopic / n_realisations, n_total)
-    rate_before_peak, rate_before_peak_se, _ = _rate(sample.weight, before_peak / n_realisations, n_total)
+    rate_spec, rate_spec_se, ess_spec = _rate(sample.weight, spectroscopic / n_realisations, n_total)
+    rate_before_peak, rate_before_peak_se, ess_before_peak = _rate(sample.weight, before_peak / n_realisations, n_total)
+    per_system = sample.weight * identified
+    top_share = float(per_system.max() / per_system.sum()) if per_system.sum() > 0 else math.nan
     uses_budget = bool(strategy.is_kept())
     area_1000_deg2 = strategy.area() / 1000.0 if uses_budget else math.nan  # NaN: no yield
 
@@ -247,7 +271,7 @@ def evaluate_strategy(
     dt_groups = np.concatenate(dt_groups) if dt_groups else np.empty(0, dtype=np.int64)
     dt_q = [weighted_quantile(dt_values, dt_weights, q) for q in DT_QUANTILES]
     # The systems are the independent units: their realisations are resampled together.
-    dt_q_se = [weighted_quantile_se(dt_values, dt_weights, q, rng, groups=dt_groups) for q in DT_QUANTILES]
+    dt_q_se = weighted_quantile_errors(dt_values, dt_weights, DT_QUANTILES, rng, groups=dt_groups)
 
     return StrategyResult(
         sn_class=sample.sn_class,
@@ -266,9 +290,16 @@ def evaluate_strategy(
         rate_before_peak=rate_before_peak,
         rate_before_peak_se=rate_before_peak_se,
         ess=ess,
+        ess_spec=ess_spec,
+        ess_before_peak=ess_before_peak,
+        n_identified=int(np.count_nonzero(identified)),
+        top_share=top_share,
         yield_per_year=rate * area_1000_deg2,
+        yield_per_year_se=rate_se * area_1000_deg2,
         yield_spec_per_year=rate_spec * area_1000_deg2,
+        yield_spec_per_year_se=rate_spec_se * area_1000_deg2,
         yield_before_peak_per_year=rate_before_peak * area_1000_deg2,
+        yield_before_peak_per_year_se=rate_before_peak_se * area_1000_deg2,
         dt_q16=dt_q[0],
         dt_q50=dt_q[1],
         dt_q84=dt_q[2],

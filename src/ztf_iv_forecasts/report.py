@@ -6,9 +6,9 @@ the classes summed.
 ``build_table`` evaluates each distinct strategy once per class with ``evaluate_strategy``, every
 strategy of a class with the same random stream, and gives one row per slice, strategy and class: the
 slice's name and every field of ``StrategyResult`` except its three Δt_disc arrays. Each strategy also gets a row with ``sn_class == "all"``: its rates and
-yields are the sums over the classes and their errors the roots of the summed squares, ``ess`` is
-NaN, and its Δt_disc quantiles and their bootstrap errors come from the Δt_disc values of all the
-classes together, resampled by system.
+yields are the sums over the classes and their errors the roots of the summed squares, its effective
+sample sizes are those of the sum, and its Δt_disc quantiles and their bootstrap errors come from the
+Δt_disc values of all the classes together, resampled by system.
 
 Run as ``python -m ztf_iv_forecasts.report``; it writes ``strategy_table.parquet``,
 ``strategy_table.csv`` and ``report_meta.json``. Only numpy, pandas, pyarrow and the light modules
@@ -35,7 +35,7 @@ from ztf_iv_forecasts.rates import (
     StrategyResult,
     evaluate_strategy,
     weighted_quantile,
-    weighted_quantile_se,
+    weighted_quantile_errors,
 )
 from ztf_iv_forecasts.reduced_io import load_reduced
 from ztf_iv_forecasts.strategies import named_slices, strategy_grid
@@ -46,7 +46,10 @@ _REDUCED_NAME = re.compile(r"(?P<sn_class>.+)_seed(?P<seed>\d+)_reduced\.parquet
 _LEAD_TIME_ARRAYS = ("dt_values", "dt_weights", "dt_groups")
 COLUMNS = ["slice"] + [f.name for f in fields(StrategyResult) if f.name not in _LEAD_TIME_ARRAYS]
 _RATES = ("rate", "rate_spec", "rate_before_peak")
+_ESS = {"rate": "ess", "rate_spec": "ess_spec", "rate_before_peak": "ess_before_peak"}
 _YIELDS = ("yield_per_year", "yield_spec_per_year", "yield_before_peak_per_year")
+# The fields of a result that depend on the strategy only, which the row of the classes summed shares.
+_STRATEGY_FIELDS = ("label", "cadence", "exposures", "staggered", "area_deg2", "budget_used", "uses_budget")
 _DT_COLUMNS = tuple(f"dt_q{round(100 * q)}" for q in DT_QUANTILES)  # dt_q16, dt_q50, dt_q84
 
 
@@ -112,29 +115,44 @@ def _row(result: StrategyResult) -> dict:
     return {name: getattr(result, name) for name in COLUMNS[1:]}
 
 
+def _summed_ess(rates, esses) -> float:
+    """The effective sample size of a sum of independent class estimates, ``(Σ r_k)² / Σ (r_k² / ess_k)``
+    over the classes with a positive rate; NaN when no class has one."""
+    terms = [(r, e) for r, e in zip(rates, esses) if r > 0]
+    if not terms:
+        return math.nan
+    return sum(r for r, _ in terms) ** 2 / sum(r * r / e for r, e in terms)
+
+
 def _sum_over_classes(results, kept_counts, rng) -> dict:
     """The ``sn_class == "all"`` row of one strategy from its per-class results.
 
-    `kept_counts` gives each class's number of kept systems: a class's ``dt_groups`` are offset by
-    those of the classes before it, so that systems of different classes never share a label.
+    Rates and yields are summed and their errors added in quadrature; each effective sample size is
+    the exact value for the sum (see ``_summed_ess``), ``n_identified`` is summed and ``top_share`` is
+    the largest share of the summed rate that a single system carries. `kept_counts` gives each class's
+    number of kept systems: a class's ``dt_groups`` are offset by those of the classes before it, so
+    that systems of different classes never share a label in the bootstrap of the Δt_disc quantiles.
     """
-    row = _row(results[0])  # the strategy's fields; every field that depends on the class is set below
+    row = {name: getattr(results[0], name) for name in _STRATEGY_FIELDS}
     row["sn_class"] = "all"
     row["n_total"] = sum(r.n_total for r in results)
-    for name in _RATES:
+    for name in _RATES + _YIELDS:  # a yield is NaN, like each class's, for a strategy that does not use the budget
         row[name] = sum(getattr(r, name) for r in results)
         row[f"{name}_se"] = math.sqrt(sum(getattr(r, f"{name}_se") ** 2 for r in results))
-    for name in _YIELDS:  # NaN, like each class's, for a strategy that does not use the budget
-        row[name] = sum(getattr(r, name) for r in results)
-    row["ess"] = math.nan
+    for name, ess in _ESS.items():
+        row[ess] = _summed_ess([getattr(r, name) for r in results], [getattr(r, ess) for r in results])
+    row["n_identified"] = sum(r.n_identified for r in results)
+    total = row["rate"]
+    row["top_share"] = max(r.top_share * r.rate for r in results if r.rate > 0) / total if total > 0 else math.nan
     offsets = np.cumsum([0, *kept_counts[:-1]])
     values = np.concatenate([r.dt_values for r in results])
     weights = np.concatenate([r.dt_weights for r in results])
     groups = np.concatenate([r.dt_groups + offset for r, offset in zip(results, offsets)])
     for name, q in zip(_DT_COLUMNS, DT_QUANTILES):
         row[name] = weighted_quantile(values, weights, q)
-    for name, q in zip(_DT_COLUMNS, DT_QUANTILES):
-        row[f"{name}_se"] = weighted_quantile_se(values, weights, q, rng, groups=groups)
+    errors = weighted_quantile_errors(values, weights, DT_QUANTILES, rng, groups=groups)
+    for name, error in zip(_DT_COLUMNS, errors):
+        row[f"{name}_se"] = error
     return row
 
 

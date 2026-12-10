@@ -4,7 +4,13 @@ import pytest
 
 from ztf_iv_forecasts.cosmology import distmod
 from ztf_iv_forecasts.noise import mag_to_flux
-from ztf_iv_forecasts.rates import ReducedSample, evaluate_strategy, weighted_quantile, weighted_quantile_se
+from ztf_iv_forecasts.rates import (
+    ReducedSample,
+    evaluate_strategy,
+    weighted_quantile,
+    weighted_quantile_errors,
+    weighted_quantile_se,
+)
 from ztf_iv_forecasts.strategies import Strategy
 
 SR = 0.3046174
@@ -41,6 +47,29 @@ def test_weighted_quantile():
     assert np.isnan(weighted_quantile_se(np.array([]), np.array([]), 0.5, rng))
     spread = weighted_quantile_se(rng.normal(0.0, 1.0, 400), np.ones(400), 0.5, rng)
     assert 0.03 < spread < 0.12                  # about 1.25 / sqrt(400) for a median
+
+
+def test_a_quantile_error_needs_two_groups_with_positive_weight():
+    rng = np.random.default_rng(1)
+    values = np.array([1.0, 2.0, 3.0, 4.0])
+    assert np.isnan(weighted_quantile_se(values[:1], np.ones(1), 0.5, rng))
+    assert np.isnan(weighted_quantile_se(values, np.array([0.0, 2.0, 0.0, 0.0]), 0.5, rng))
+    assert weighted_quantile_se(values[1:3], np.array([2.0, 1.0]), 0.5, rng) > 0.0
+    one_group, two_groups = np.array([7, 7, 7, 7]), np.array([7, 7, 7, 8])
+    assert np.isnan(weighted_quantile_se(values, np.ones(4), 0.5, rng, groups=one_group))
+    assert np.isnan(weighted_quantile_se(values, np.array([1.0, 1.0, 1.0, 0.0]), 0.5, rng, groups=two_groups))
+    assert weighted_quantile_se(values, np.ones(4), 0.5, rng, groups=two_groups) > 0.0
+    assert weighted_quantile_errors(values, np.ones(4), (0.16, 0.84), rng, groups=one_group) == pytest.approx(
+        [np.nan, np.nan], nan_ok=True)
+
+
+def test_the_errors_of_several_quantiles_come_from_one_set_of_resamplings():
+    rng = np.random.default_rng(2)
+    values, weights, groups = rng.normal(0.0, 1.0, 300), rng.exponential(1.0, 300), rng.integers(0, 60, 300)
+    errors = weighted_quantile_errors(values, weights, (0.16, 0.5, 0.5, 0.84), np.random.default_rng(9), groups=groups)
+    assert len(errors) == 4 and errors[1] == errors[2] > 0.0       # the same resamplings for every quantile
+    for q, error in zip((0.16, 0.5, 0.84), (errors[0], errors[1], errors[3])):
+        assert error == weighted_quantile_se(values, weights, q, np.random.default_rng(9), groups=groups)
 
 
 def test_the_quantile_error_with_groups_resamples_whole_groups():
@@ -83,9 +112,45 @@ def test_a_bright_system_is_identified_on_night_five():
     assert r.rate_before_peak == pytest.approx(r.rate)
     assert r.yield_per_year == pytest.approx(r.rate * 5.0)
     assert (r.dt_q16, r.dt_q50, r.dt_q84) == pytest.approx((4.70, 4.70, 4.70), abs=1e-6)
-    assert (r.dt_q16_se, r.dt_q50_se, r.dt_q84_se) == (0.0, 0.0, 0.0)
+    # One identified system: its lead-time quantiles have no error that the sample can estimate.
+    assert np.isnan([r.dt_q16_se, r.dt_q50_se, r.dt_q84_se]).all()
     assert len(r.dt_values) == 3 and r.dt_weights.sum() == pytest.approx(2.0 / 3.0)
     assert r.label == "g1x/1 r1x/1 i1x/1 shared" and r.sn_class == "Ia"
+    assert (r.ess_spec, r.ess_before_peak, r.n_identified, r.top_share) == pytest.approx((1.0, 1.0, 1, 1.0))
+    assert r.yield_per_year_se == pytest.approx(r.rate_se * 5.0)
+    assert r.yield_before_peak_per_year_se == pytest.approx(r.rate_before_peak_se * 5.0)
+
+
+def test_every_rate_comes_with_its_effective_sample_size_and_the_share_of_its_largest_system():
+    # Two bright systems, the heavier one identified after its peak, one too faint, one not kept.
+    s = _sample(_row(2.0, 15.0, 30), _row(6.0, 15.0, 30, t_peak_offset=3.0), _row(3.0, 27.0, 30),
+                _row(5.0, 15.0, 0, kept=False))
+    r = evaluate_strategy(s, NIGHTLY, np.random.default_rng(0), n_realisations=2)
+    assert r.rate == pytest.approx(SR * 8.0 / 4.0, rel=1e-6)
+    assert r.ess == pytest.approx(64.0 / 40.0) and r.ess_spec == pytest.approx(64.0 / 40.0, rel=1e-6)
+    assert r.ess_before_peak == pytest.approx(1.0) and r.rate_before_peak == pytest.approx(SR * 2.0 / 4.0)
+    assert r.n_identified == 2 and r.top_share == pytest.approx(0.75)
+    for name in ("yield_per_year", "yield_spec_per_year", "yield_before_peak_per_year"):
+        rate = name.replace("yield", "rate").replace("_per_year", "")
+        assert getattr(r, f"{name}_se") == pytest.approx(getattr(r, f"{rate}_se") * 5.0)
+    sparse = evaluate_strategy(s, Strategy((4, 4, 4), (1, 1, 1), False), np.random.default_rng(0))
+    assert not sparse.uses_budget and sparse.rate_se > 0.0
+    assert np.isnan([sparse.yield_per_year_se, sparse.yield_spec_per_year_se, sparse.yield_before_peak_per_year_se]).all()
+    none = evaluate_strategy(s, NIGHTLY, np.random.default_rng(0), mag_shift=30.0)
+    assert none.rate == 0.0 and none.n_identified == 0 and np.isnan(none.top_share)
+    assert (none.ess, none.ess_spec, none.ess_before_peak) == (0.0, 0.0, 0.0)
+
+
+def test_the_lead_time_errors_bootstrap_over_systems_not_realisations():
+    # Every seventh night: one system's lead time depends on its phase, which each realisation draws anew.
+    weekly = Strategy((7, 7, 7), (1, 1, 1), False)
+    one = evaluate_strategy(_sample(_row(1.0, 15.0, 40)), weekly, np.random.default_rng(3), n_realisations=12)
+    assert one.dt_q16 < one.dt_q84 and np.isnan([one.dt_q16_se, one.dt_q50_se, one.dt_q84_se]).all()
+    # Resampled as twelve independent entries, the same lead times would have a positive error.
+    assert weighted_quantile_se(one.dt_values, one.dt_weights, 0.5, np.random.default_rng(3)) > 0.0
+    two = evaluate_strategy(_sample(_row(1.0, 15.0, 40), _row(1.0, 15.0, 40, t_peak_offset=20.0)), weekly,
+                            np.random.default_rng(3), n_realisations=12)
+    assert np.isfinite([two.dt_q16_se, two.dt_q50_se, two.dt_q84_se]).all() and two.dt_q50_se > 0.0
 
 
 def test_identification_exactly_at_peak_is_not_before_peak():
