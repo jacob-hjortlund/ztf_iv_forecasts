@@ -581,7 +581,8 @@ it says so. Each decision is marked **(author)** when the author made it and **(
 when it was made in building the change (by the controller who wrote the brief, or by the builder).
 With every option at its default, the simulation draws exactly what it drew before (the same node
 labels and order of random draws), apart from the recalibrated reddening of A; a test pins this
-against draws recorded at commit 5359725.
+against draws recorded at commit 5359725 (exactly, except the floating-point outputs of the lens solve,
+which it compares to a relative 1e-6 since they can differ in their last bits between machines).
 
 ### A. The Milky Way reddening, recalibrated
 
@@ -590,9 +591,11 @@ Fitzpatrick (1999) law at R_V = 3.1, which section 5.6 already applies, E(B-V) =
 
 - The Milky Way E(B-V) node returns the map value times `SFD_RECALIBRATION = 0.86` (`sky.py`).
   This supersedes the raw map value of section 5.6. It is always on, not an option **(author)**.
-- The run metadata records `sfd_recalibration`, and the reduced column `ebv_mw` holds the
-  recalibrated value **(implementation)**. Nothing checks that runs made before and after the change
-  are not pooled; the runbook warns against it.
+- The run metadata and the reduced table's schema metadata record `sfd_recalibration`, and the
+  reduced column `ebv_mw` holds the recalibrated value **(implementation)**. A table without the key
+  counts as 1.0, the raw map value, and the report and the pilot summary refuse a class whose tables
+  mix the two, so runs from before and after the change cannot be pooled **(implementation, added in
+  review)**.
 
 ### B. The Goldstein et al. 2019 luminosity functions, as an option
 
@@ -682,9 +685,13 @@ the lens node's `mu_min` is known before it draws the source position:
    of a system drawn in a magnification region differs.
 5. **The weight** of a system drawn in a magnification region uses the node's Monte Carlo area
    (`mc_area`) in place of the caustic area of section 5.9; a system drawn in caustic mode uses the
-   caustic area as before **(author)**. The weight then estimates the rate of every system that needs
-   a total magnification of at least `mu_min`, which by construction includes every system the
-   deepest strategy could identify. The reduced table's `area_arcsec2` is the area the weight used,
+   caustic area as before **(author)**. The weighted rows of the systems drawn in a magnification
+   region estimate the rate of source positions whose total magnification is at least `mu_min`, of
+   which only the multiply imaged ones are counted; since `mu_min` lies below the needed magnification
+   `mu_need` by the margin, those positions include every one at which the deepest strategy could
+   identify the system. A solved system of a magnification region without a finite, positive
+   `mc_area` stops the reduction with an error rather than get a weight of 0 **(implementation, added
+   in review)**. The reduced table's `area_arcsec2` is the area the weight used,
    and the new columns `mu_min` (NaN in caustic mode), `area_contour_arcsec2` (the node's `area`) and
    `n_draws` record the rest.
 6. **What is counted (implementation).** Multiply imaged systems only, as before. In a magnification
@@ -700,7 +707,10 @@ The report refuses a class whose files mix sampling modes (a table without the k
 `"caustic"`); for a bounded class it refuses cuts with a fainter absolute-magnitude threshold than the
 bound used, and treats a brightening `--class-mag-shift` as it treats the reduction's faint margin:
 the margin that remains, `mu_margin_mag` plus the shift, is logged, and below 0.5 mag it is an error.
-It records all of this in `report_meta.json`. The pilot summary refuses a directory that mixes
+It also refuses a bounded class when the current deepest depth (`conditions.DEEPEST_DEPTH`) is deeper,
+in some filter, than the depth its tables record, and a bounded table that lacks the record of its
+bound; the cuts it checks are the cuts it applies **(implementation, added in review)**. It records all
+of this in `report_meta.json`. The pilot summary refuses a directory that mixes
 sampling modes within a class; for a bounded class it writes the rates of all lensed and of all kept
 systems, their effective sample sizes, the kept systems' redshift quantile, the tilted-versus-plain
 comparison and the magnification-marginalised cross-check as not available (the sample holds no

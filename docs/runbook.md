@@ -40,9 +40,13 @@ simulation has succeeded. It records what regenerates the run and the code that 
   absolute-magnitude cut `m_cut` and the deepest stacked depth per filter `deepest_depth`;
 - the Milky Way reddening: `sfd_recalibration`, the factor (0.86, Schlafly & Finkbeiner 2011) by
   which the simulation multiplies the SFD map's E(B-V) before applying it with the Fitzpatrick (1999)
-  law at R_V = 3.1. The reduced column `ebv_mw` holds the recalibrated value. Runs made before the
-  recalibration (their metadata has no `sfd_recalibration`) applied the raw map value; do not pool
-  them with later runs, since nothing checks it;
+  law at R_V = 3.1. The reduced column `ebv_mw` holds the recalibrated value, and the reduced table's
+  schema metadata records the factor too. Runs made before the recalibration (their metadata has no
+  `sfd_recalibration`) applied the raw map value, and a table without the key counts as 1.0; the
+  report and the pilot summary refuse a class whose tables mix 1.0 and 0.86 (section 7), so such runs
+  cannot be pooled with later ones (`runs/pilot` predates the recalibration). The two tables of the
+  validation run in `runs/mu_bounded_check` were reduced again after the key was added, and record
+  0.86;
 - the draws: `num_samples`, `seed`, `batch_size`, `num_jobs` and `effective_batch_size`
   (lightcurvelynx simulates `min(batch_size, ceil(num_samples / num_jobs))` systems per batch,
   with one seed per batch, so the draws of a seed depend on the number of workers), and
@@ -196,7 +200,8 @@ Repeat with `--array=1-50` and `SN_CLASS=II` and so on. A missing variable or du
 the task at the start with a message naming it.
 
 Two optional variables choose what is simulated; both are off by default, and with the defaults a
-seed draws what it drew before they existed:
+seed draws what it drew before they existed, apart from the Milky Way reddening, which was recalibrated
+in the same change (section 1): a seed's E(B-V) values are now 0.86 times those of an earlier run.
 
 - `LF_MODEL=<name>` passes `--lf-model`: the luminosity-function model of the core-collapse classes.
   `vincenzi21` (the default) calibrates each class to the Li et al. 2011 functions in Bessell R after
@@ -235,13 +240,17 @@ sample sizes, the tilted-versus-plain comparison and the magnification-marginali
 the pilot summary are not defined for it (the summary writes them as `n/a`). The bright rate, its
 effective sample size, the largest share and the convergence tables stay. A bounded sample is valid
 only for what it was bounded for: the report refuses a cut on the absolute magnitude fainter than the
-bound's `m_cut`, and a brightening `--class-mag-shift` that leaves less than 0.5 mag of the bound's
-margin. Each system's `mu_min`, the area its weight used and the area of the traced region are in the
-reduced table (`mu_min`, `area_arcsec2`, `area_contour_arcsec2`, `n_draws`). In a magnification
-region the lens node can also draw a singly imaged position: that row stays in the table with its
-weight and `num_images = 1`, but it is never kept, so it enters no rate. A system for which the node
-finds no source, or whose region cannot be built, is a failed system as before and counts against the
-failure gate.
+bound's `m_cut`, a brightening `--class-mag-shift` that leaves less than 0.5 mag of the bound's
+margin, and a deepest stacked depth deeper, in some filter, than the one the bound was drawn for
+(which would happen to old tables if `DEPTH_5SIGMA` or `MAX_EXPOSURES` were changed). Each system's
+`mu_min`, the area its weight used and the area of the traced region are in the reduced table
+(`mu_min`, `area_arcsec2`, `area_contour_arcsec2`, `n_draws`). In a magnification region the lens node
+can also draw a singly imaged position: that row stays in the table with its weight and
+`num_images = 1`, but it is never kept, so it enters no rate. A system for which the node finds no
+source, or whose region cannot be built, is a failed system as before and counts against the failure
+gate. A solved system of a magnification region without a finite, positive Monte Carlo area stops the
+reduction with an error naming it, rather than get a weight of 0 (the lens node always gives one, so
+this would mean a change in lightcurvelynx or caustics).
 
 Monitor:
 
@@ -329,9 +338,9 @@ A production table is trustworthy when all of these hold:
    python -m ztf_iv_forecasts.pilot_report --run-dir <runs> --out <file>
    ```
 
-   It states the luminosity-function model and the sampling mode of each class, as the reduced
-   tables record them (a table that records neither counts as `vincenzi21` and `caustic`), and stops
-   with an error if a class's tables mix two models or two modes.
+   It states the luminosity-function model, the sampling mode and the reddening factor of each class,
+   as the reduced tables record them (a table that records none counts as `vincenzi21`, `caustic` and
+   1.0), and stops with an error if a class's tables mix two values of any of them.
 
 ## 7. Post-process the results
 
@@ -353,11 +362,13 @@ bash scripts/run_report.sh <reduced dir> <output dir> [jobs, default 16]
 
 `N_REALISATIONS=<n>` in the environment sets the realisations of each system's phase and noise
 (default 4). Before it loads anything the report checks the run settings that the reduced tables
-record: it stops with an error for a class whose tables mix two luminosity-function models or two
-sampling modes (a table that records neither counts as `vincenzi21` and `caustic`), and for a
-magnification-bounded class whose bound does not cover the evaluation (an absolute-magnitude cut
-fainter than the bound's `m_cut`, or a brightening `--class-mag-shift` that leaves less than 0.5 mag
-of the bound's margin, which it logs as it logs the reduction's faint margin). The script writes
+record: it stops with an error for a class whose tables mix two luminosity-function models, two
+sampling modes or two reddening factors (a table that records none counts as `vincenzi21`, `caustic`
+and 1.0), and for a magnification-bounded class whose bound does not cover the evaluation (an
+absolute-magnitude cut fainter than the bound's `m_cut`, a brightening `--class-mag-shift` that leaves
+less than 0.5 mag of the bound's margin, which it logs as it logs the reduction's faint margin, a
+current deepest depth deeper than the bound's in some filter, or a table that lacks the record of its
+bound). The cuts it checks and records are the cuts it applies. The script writes
 `strategy_table.parquet` and `strategy_table.csv` (one row per
 slice, strategy and class, and for the classes summed), `report_meta.json` (the arguments, the
 files and seeds read per class, the reductions' commits, each class's `run_settings`, the bounds of
