@@ -22,7 +22,7 @@ from ztf_iv_forecasts.lens_population import (
     shear_from_quantiles,
     sigma_from_quantile,
 )
-from ztf_iv_forecasts.magnification_bound import system_bound
+from ztf_iv_forecasts.magnification_bound import MU_MARGIN_MAG, system_bound
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +127,8 @@ def _uniform(node_label, output, high=1.0):
     return NumpyRandomFunc("uniform", low=0.0, high=high, outputs=[output], node_label=node_label)
 
 
-def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True, unlensed_peaks=None) -> LensNodes:
+def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True, unlensed_peaks=None,
+                     mu_margin_mag=MU_MARGIN_MAG) -> LensNodes:
     """Build the lens population and the lens system for a source redshift.
 
     Parameters
@@ -146,6 +147,9 @@ def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True, unlensed_peaks
         least ``mu_min`` and reports a Monte Carlo area, and any other in caustic mode. It draws no
         random numbers, so the draws of the other nodes are those of an unbounded build. Default: None,
         the unbounded build (``mu_min`` unset, ``estimate_mc_area`` false for every system).
+    mu_margin_mag : float, optional
+        The margin of the bound (mag), a plain value passed to ``system_bound``; used only with
+        ``unlensed_peaks``. Default: ``magnification_bound.MU_MARGIN_MAG``.
 
     Returns
     -------
@@ -210,6 +214,7 @@ def build_lens_nodes(source_redshift, *, tilt_sigma: bool = True, unlensed_peaks
             peak_mag_r=unlensed_peaks.peak_mag_r,
             peak_mag_i=unlensed_peaks.peak_mag_i,
             lens_redshift=lens_z.lens_redshift,
+            fixed_params={"mu_margin_mag": mu_margin_mag},
             outputs=["mu_need", "mu_min", "estimate_mc_area"],
             node_label="mu_bound",
         )

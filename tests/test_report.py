@@ -668,3 +668,26 @@ def test_the_command_applies_the_cuts_it_records(reduced, tmp_path, monkeypatch)
     main(["--reduced", str(reduced), "--out", str(tmp_path / "report"), *BASE])
     assert json.loads((tmp_path / "report" / "report_meta.json").read_text())["cuts"]["min_detections"] == 1000
     assert (pd.read_parquet(tmp_path / "report" / "strategy_table.parquet")["rate"] == 0.0).all()
+
+
+
+def test_files_of_different_margins_are_pooled_and_a_shift_is_checked_against_the_smallest(reduced, tmp_path, caplog):
+    _record_reduction(reduced / "Ia_seed1_reduced.parquet", **BOUND)                              # 1.5 mag
+    _record_reduction(reduced / "Ia_seed2_reduced.parquet", **(BOUND | {"mu_margin_mag": 0.75}))
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "a"), *BASE])                         # no refusal
+    meta = json.loads((tmp_path / "a" / "report_meta.json").read_text())
+    assert meta["mu_bounds"]["Ia"]["mu_margin_mag"] == [1.5, 0.75]
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE, "--class-mag-shift", "Ia=-0.2"])
+    checks = json.loads((tmp_path / "b" / "report_meta.json").read_text())["mu_bound_checks"]["Ia"]
+    assert checks["mu_margin_mag"] == 0.75 and checks["margin_remaining"] == pytest.approx(0.55)
+    with pytest.raises(SystemExit):               # 1.5 - 0.3 would pass; the smallest margin, 0.75 - 0.3, does not
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "c"), *BASE, "--class-mag-shift", "Ia=-0.3"])
+
+
+def test_a_run_at_the_smallest_margin_passes_the_report_without_a_shift(reduced, tmp_path):
+    from ztf_iv_forecasts.conditions import MIN_MARGIN_MAG
+
+    _bound_ia(reduced, mu_margin_mag=MIN_MARGIN_MAG)
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "a"), *BASE])
+    with pytest.raises(SystemExit):
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE, "--class-mag-shift", "Ia=-0.01"])

@@ -18,7 +18,9 @@
 # that class and seed's old files); BATCH_SIZE=<n> passes --batch-size (lowers worker memory);
 # LF_MODEL=<name> passes --lf-model, the luminosity-function model of the core-collapse classes
 # (vincenzi21, the default, or goldstein19; an unknown name stops the task before anything is deleted);
-# MU_BOUNDED=1 passes --mu-bounded (the magnification-bounded sampling of source positions).
+# MU_BOUNDED=1 passes --mu-bounded (the magnification-bounded sampling of source positions);
+# MU_MARGIN_MAG=<mag> passes --mu-margin-mag, the margin of the bound (default 1.5, at least 0.5), and
+# only together with MU_BOUNDED=1 (it is ignored, with a warning, otherwise).
 set -euo pipefail
 
 missing=0
@@ -66,6 +68,11 @@ if [ -n "${BATCH_SIZE:-}" ]; then
 fi
 if [ "${MU_BOUNDED:-}" = "1" ]; then
     extra_args+=(--mu-bounded)
+    if [ -n "${MU_MARGIN_MAG:-}" ]; then
+        extra_args+=(--mu-margin-mag "$MU_MARGIN_MAG")
+    fi
+elif [ -n "${MU_MARGIN_MAG:-}" ]; then
+    echo "warning: MU_MARGIN_MAG is ignored without MU_BOUNDED=1" >&2
 fi
 
 echo "Running $SN_CLASS seed $SLURM_ARRAY_TASK_ID ($NUM_SAMPLES systems) on $(hostname) with ${SLURM_CPUS_PER_TASK:-1} CPUs"

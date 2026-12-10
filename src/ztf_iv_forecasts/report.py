@@ -25,7 +25,8 @@ before anything is evaluated), for each
 magnification-bounded class the distinct settings of its bound (``mu_bounds``) and the checks of the
 cuts, the depths and the brightening shifts against it (``mu_bound_checks``, see ``_bound_errors``: a
 cut fainter than the bound's, a current deepest depth deeper than the bound's, or a shift that leaves
-less than ``MIN_FAINT_MARGIN_MAG`` of its margin, is refused),
+less than ``MIN_FAINT_MARGIN_MAG`` of its smallest margin, is refused; files of different margins may
+be pooled),
 this repository's commit and
 whether its tracked files are modified, the cuts, the chunk size and numpy's version. Besides numpy,
 pandas and pyarrow, only the light modules are imported; they need astropy (``cosmology.py``, for the
@@ -47,7 +48,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
-from ztf_iv_forecasts.conditions import DEEPEST_DEPTH, FILTERS, SN_CLASSES
+from ztf_iv_forecasts.conditions import DEEPEST_DEPTH, FILTERS, MIN_MARGIN_MAG, SN_CLASSES
 from ztf_iv_forecasts.identify import Cuts
 from ztf_iv_forecasts.magnification_bound import bound_settings
 from ztf_iv_forecasts.rates import (
@@ -73,8 +74,9 @@ _REDUCTION_KEYS = ("reduce_commit", "faint_margin")
 # m_cut and deepest_depth (see magnification_bound.bound_settings).
 _BOUND_KEYS = tuple(bound_settings())
 # The least faint margin a brightening --class-mag-shift may leave of the reduction's, and of the margin
-# of a magnification bound.
-MIN_FAINT_MARGIN_MAG = 0.5
+# of a magnification bound: conditions.MIN_MARGIN_MAG, also the smallest margin a bound may have, so a
+# run at that margin passes the report without a shift.
+MIN_FAINT_MARGIN_MAG = MIN_MARGIN_MAG
 # How much deeper (mag) the current deepest depth (conditions.DEEPEST_DEPTH) may be than the depth a
 # magnification-bounded table records before the class is refused: rounding only.
 DEPTH_TOLERANCE_MAG = 1e-9
@@ -422,7 +424,9 @@ def _bound_errors(cuts, mag_shifts, bounds) -> tuple[list[str], dict[str, dict]]
     used (the brightest its files record): a fainter cut could identify systems the sampling left out.
     A brightening shift is treated as the reduction's faint margin is (``_brightening_errors``): the
     margin that remains, the smallest ``mu_margin_mag`` the files record plus the shift, is logged, and
-    below ``MIN_FAINT_MARGIN_MAG`` the class is refused. A class is refused, too, when in some filter the
+    below ``MIN_FAINT_MARGIN_MAG`` the class is refused. Files of one class with different margins are
+    pooled without a refusal: each is an unbiased sample of the identifiable systems, and the smallest
+    margin is the one a shift is checked against. A class is refused, too, when in some filter the
     current deepest stacked depth (``conditions.DEEPEST_DEPTH``) is deeper, by more than
     ``DEPTH_TOLERANCE_MAG``, than the shallowest depth its files record (``deepest_depth``): the
     strategies would then reach systems fainter than the bound was drawn for. A bounded file without

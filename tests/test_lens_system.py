@@ -136,3 +136,18 @@ def test_an_unbounded_lens_system_leaves_the_minimum_unset():
     nodes = _nodes()
     assert nodes.mu_bound is None
     assert nodes.system.setters["mu_min"].value is None and nodes.system.setters["estimate_mc_area"].value is False
+
+
+
+def test_the_margin_reaches_the_bound_node():
+    zs = NumpyRandomFunc("uniform", low=0.3, high=1.5, outputs=["redshift"], node_label="source_z")
+    u = NumpyRandomFunc("uniform", low=17.0, high=27.0, outputs=["u"], node_label="peak_u")
+    peaks = FunctionNode(_three_peaks, u=u.u, outputs=["peak_mag_g", "peak_mag_r", "peak_mag_i"], node_label="unlensed")
+    nodes = build_lens_nodes(zs.redshift, unlensed_peaks=peaks, mu_margin_mag=0.75)
+    state = nodes.mu_bound.sample_parameters(num_samples=500, rng_info=np.random.default_rng(0))
+    want = system_bound(state["unlensed"]["peak_mag_g"], state["unlensed"]["peak_mag_r"], state["unlensed"]["peak_mag_i"],
+                        state["lens_z"]["lens_redshift"], mu_margin_mag=0.75)
+    np.testing.assert_array_equal(state["mu_bound"]["mu_min"], want[1])
+    default = build_lens_nodes(zs.redshift, unlensed_peaks=peaks).mu_bound.sample_parameters(
+        num_samples=500, rng_info=np.random.default_rng(0))
+    assert np.isfinite(state["mu_bound"]["mu_min"]).sum() > np.isfinite(default["mu_bound"]["mu_min"]).sum()

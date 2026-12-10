@@ -89,7 +89,8 @@ def test_a_run_uses_the_class_stream_and_writes_its_metadata_last(tmp_path, monk
 
 
 @pytest.mark.parametrize("bad", [{"num_samples": 0}, {"batch_size": 0}, {"num_jobs": 0}, {"z_max": 2.5},
-                                 {"sn_class": "Ibn"}, {"seed": -1}, {"lf_model": "goldstein"}])
+                                 {"sn_class": "Ibn"}, {"seed": -1}, {"lf_model": "goldstein"},
+                                 {"mu_bounded": True, "mu_margin_mag": 0.3}, {"mu_margin_mag": 1.0}])
 def test_a_bad_call_leaves_earlier_output_alone(tmp_path, bad):
     args = {"sn_class": "Ia", "num_samples": 2, "seed": 1, "batch_size": 1000, "num_jobs": 1, "z_max": 0.8} | bad
     stem = f"{args['sn_class']}_seed{args['seed']}"
@@ -152,8 +153,17 @@ def test_the_command_line_passes_the_luminosity_function_model_and_the_bound(tmp
     main(base)
     main([*base, "--lf-model", "goldstein19"])
     main([*base, "--mu-bounded"])
-    assert [call["lf_model"] for call in calls] == ["vincenzi21", "goldstein19", "vincenzi21"]
-    assert [call["mu_bounded"] for call in calls] == [False, False, True]
+    main([*base, "--mu-bounded", "--mu-margin-mag", "0.75"])
+    assert [call["lf_model"] for call in calls] == ["vincenzi21", "goldstein19", "vincenzi21", "vincenzi21"]
+    assert [call["mu_bounded"] for call in calls] == [False, False, True, True]
+    assert [call["mu_margin_mag"] for call in calls] == [1.5, 1.5, 1.5, 0.75]
+
+
+def test_the_command_line_refuses_a_margin_without_the_bound(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(simulate, "run", lambda *args, **kwargs: pytest.fail("run was called"))
+    with pytest.raises(SystemExit) as stopped:
+        main(["--sn-class", "II", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path), "--mu-margin-mag", "0.75"])
+    assert stopped.value.code == 2 and "--mu-margin-mag" in capsys.readouterr().err
 
 
 def test_a_run_records_its_luminosity_function_model_and_sampling(tmp_path, monkeypatch):
@@ -172,6 +182,8 @@ def test_a_run_records_its_luminosity_function_model_and_sampling(tmp_path, monk
     assert (bounded["mu_cap"], bounded["mu_margin_mag"], bounded["mu_floor"], bounded["m_cut"]) == (30.0, 1.5, 3.0, -20.5)
     assert bounded["deepest_depth"] == pytest.approx({"g": 21.6326, "r": 21.4026, "i": 21.2726}, abs=1e-4)
     assert "mu_cap" not in plain
+    run("IIn", 2, 6, tmp_path, mu_bounded=True, mu_margin_mag=0.75)
+    assert json.loads((tmp_path / "IIn_seed6_meta.json").read_text())["mu_margin_mag"] == 0.75
 
 
 def test_a_runs_files_are_matched_by_exact_name(tmp_path):
@@ -234,3 +246,11 @@ def test_the_job_script_passes_the_magnification_bound_when_asked(tmp_path):
     assert simulate_call.endswith("--mu-bounded") or "--mu-bounded " in simulate_call
     simulate_call, _ = _run_job_script(tmp_path, MU_BOUNDED="0")
     assert "--mu-bounded" not in simulate_call
+    assert "--mu-margin-mag" not in _run_job_script(tmp_path, MU_BOUNDED="1")[0]
+
+
+def test_the_job_script_passes_the_margin_only_with_the_bound(tmp_path):
+    simulate_call, _ = _run_job_script(tmp_path, MU_BOUNDED="1", MU_MARGIN_MAG="0.75")
+    assert "--mu-bounded" in simulate_call and "--mu-margin-mag 0.75" in simulate_call
+    simulate_call, _ = _run_job_script(tmp_path, MU_MARGIN_MAG="0.75")
+    assert "--mu-margin-mag" not in simulate_call and "--mu-bounded" not in simulate_call

@@ -155,3 +155,24 @@ def test_a_setup_survives_the_pickles_that_carry_it_to_the_workers(sn_class, opt
             draws = _bound_draws(clone)
             np.testing.assert_equal(draws, _bound_draws(setup))
             assert "mu_bound.mu_min" in draws and "unlensed.peak_mag_r" in draws
+
+
+
+def test_a_bounded_setup_takes_and_records_its_margin():
+    setup = build_setup("Ia", mu_bounded=True, mu_margin_mag=0.75)
+    assert setup.settings["mu_margin_mag"] == 0.75
+    draws = _bound_draws(setup)
+    from ztf_iv_forecasts.magnification_bound import bounded_mu_min
+
+    np.testing.assert_array_equal(draws["mu_bound.mu_min"], bounded_mu_min(draws["mu_bound.mu_need"], mu_margin_mag=0.75))
+    np.testing.assert_equal(_bound_draws(build_setup("Ia", mu_bounded=True, mu_margin_mag=1.5)),
+                            _bound_draws(build_setup("Ia", mu_bounded=True)))
+    assert build_setup("Ia", mu_bounded=True).settings["mu_margin_mag"] == 1.5
+
+
+def test_a_margin_is_refused_without_the_bound_or_below_its_minimum():
+    with pytest.raises(ValueError, match="mu_margin_mag.*mu_bounded"):
+        build_setup("Ia", mu_margin_mag=0.75)                   # it would be silently unused
+    with pytest.raises(ValueError, match="mu_margin_mag"):
+        build_setup("Ia", mu_bounded=True, mu_margin_mag=0.4)
+    assert "mu_margin_mag" not in build_setup("Ia", mu_margin_mag=1.5).settings     # the default is no change

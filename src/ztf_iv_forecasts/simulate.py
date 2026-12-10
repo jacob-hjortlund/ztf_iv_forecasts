@@ -15,6 +15,7 @@ import numpy as np
 from lightcurvelynx.simulate import simulate_lightcurves
 
 from ztf_iv_forecasts.conditions import DEFAULT_LF_MODEL, LF_MODELS
+from ztf_iv_forecasts.magnification_bound import MU_MARGIN_MAG
 from ztf_iv_forecasts.model import SN_CLASSES, Z_MAX_DEFAULT, build_setup
 from ztf_iv_forecasts.sky import SFD_RECALIBRATION, check_dustmaps
 
@@ -136,6 +137,7 @@ def run(
     tilt_sigma=True,
     lf_model=DEFAULT_LF_MODEL,
     mu_bounded=False,
+    mu_margin_mag=MU_MARGIN_MAG,
     overwrite=False,
     progress_bar=False,
 ) -> list[Path]:
@@ -147,7 +149,9 @@ def run(
     simulation, so it records the code that ran, and written last, after the simulation succeeded.
     ``lf_model`` is the luminosity-function model of the core-collapse classes (``build_setup``); an
     unknown name raises ValueError before anything is deleted or simulated. ``mu_bounded`` selects the
-    magnification-bounded sampling of source positions (``build_setup``).
+    magnification-bounded sampling of source positions and ``mu_margin_mag`` the margin of its bound
+    (``build_setup``); a margin without ``mu_bounded``, or below ``conditions.MIN_MARGIN_MAG``, raises
+    ValueError just as early.
     Returns the paths of the simulation output.
     """
     check_dustmaps()
@@ -160,7 +164,8 @@ def run(
     if num_jobs < 1:
         raise ValueError(f"num_jobs must be at least 1, got {num_jobs}.")
     rng = run_rng(sn_class, seed)
-    setup = build_setup(sn_class, z_max=z_max, tilt_sigma=tilt_sigma, lf_model=lf_model, mu_bounded=mu_bounded)
+    setup = build_setup(sn_class, z_max=z_max, tilt_sigma=tilt_sigma, lf_model=lf_model, mu_bounded=mu_bounded,
+                        mu_margin_mag=mu_margin_mag)
     meta = run_metadata(setup.settings, num_samples=num_samples, seed=seed, num_jobs=num_jobs, batch_size=batch_size)
 
     out_dir = Path(out_dir)
@@ -205,9 +210,13 @@ def main(argv=None):
                         help="luminosity-function model of the core-collapse classes (default: %(default)s)")
     parser.add_argument("--mu-bounded", action="store_true",
                         help="draw source positions where the total magnification reaches each system's bound")
+    parser.add_argument("--mu-margin-mag", type=float, default=None,
+                        help=f"margin of the bound in mag, with --mu-bounded only (default: {MU_MARGIN_MAG})")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--progress", action="store_true")
     args = parser.parse_args(argv)
+    if args.mu_margin_mag is not None and not args.mu_bounded:
+        parser.error("--mu-margin-mag is the margin of the magnification bound: give it with --mu-bounded")
     paths = run(
         args.sn_class,
         args.num_samples,
@@ -219,6 +228,7 @@ def main(argv=None):
         tilt_sigma=not args.no_tilt,
         lf_model=args.lf_model,
         mu_bounded=args.mu_bounded,
+        mu_margin_mag=MU_MARGIN_MAG if args.mu_margin_mag is None else args.mu_margin_mag,
         overwrite=args.overwrite,
         progress_bar=args.progress,
     )

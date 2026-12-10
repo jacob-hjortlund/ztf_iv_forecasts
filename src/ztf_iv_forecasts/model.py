@@ -11,7 +11,7 @@ from lightcurvelynx.survey_info import SurveyInfo
 
 from ztf_iv_forecasts.conditions import DEFAULT_LF_MODEL, SN_CLASSES
 from ztf_iv_forecasts.lens_system import build_lens_nodes
-from ztf_iv_forecasts.magnification_bound import bound_settings
+from ztf_iv_forecasts.magnification_bound import MU_MARGIN_MAG, bound_settings, check_mu_margin
 from ztf_iv_forecasts.sky import SkyPositionSampler, milky_way_dust
 from ztf_iv_forecasts.sources_cc import build_cc_source, check_lf_model
 from ztf_iv_forecasts.sources_ia import build_snia_source
@@ -36,7 +36,7 @@ class SimulationSetup:
 
 
 def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NIGHTS,
-                lf_model=DEFAULT_LF_MODEL, mu_bounded=False) -> SimulationSetup:
+                lf_model=DEFAULT_LF_MODEL, mu_bounded=False, mu_margin_mag=MU_MARGIN_MAG) -> SimulationSetup:
     """Build the lensed model, the survey and the rest-frame window for one supernova class.
 
     The Milky Way dust is an observer-frame effect on the ``lensed`` model, so it dims the
@@ -62,6 +62,9 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
         from the supernova's unlensed peak magnitudes (node ``unlensed``) and the lens redshift (node
         ``mu_bound``), as ``magnification_bound`` describes, or inside the caustics where that minimum
         is unset. Default: False, every source position inside the caustics.
+    mu_margin_mag : float, optional
+        The margin of the bound in magnitudes (``magnification_bound``), recorded in the settings of a
+        bounded run; at least ``conditions.MIN_MARGIN_MAG``. Default: ``MU_MARGIN_MAG`` (1.5).
 
     Returns
     -------
@@ -71,12 +74,17 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
     Raises
     ------
     ValueError
-        If ``sn_class`` is not one of ``SN_CLASSES``, ``z_max`` is outside ``(Z_MIN, Z_MAX_DEFAULT]`` or
-        ``lf_model`` is not one of ``conditions.LF_MODELS``.
+        If ``sn_class`` is not one of ``SN_CLASSES``, ``z_max`` is outside ``(Z_MIN, Z_MAX_DEFAULT]``,
+        ``lf_model`` is not one of ``conditions.LF_MODELS``, ``mu_margin_mag`` is not the default without
+        ``mu_bounded`` (it would be unused), or it is not finite or below ``conditions.MIN_MARGIN_MAG``.
     """
     if sn_class not in SN_CLASSES:
         raise ValueError(f"Unknown supernova class {sn_class!r}; expected one of {SN_CLASSES}.")
     check_lf_model(lf_model)
+    if mu_bounded:
+        check_mu_margin(mu_margin_mag)
+    elif mu_margin_mag != MU_MARGIN_MAG:
+        raise ValueError(f"mu_margin_mag = {mu_margin_mag} is given without mu_bounded, where it would be unused.")
     if not Z_MIN < z_max <= Z_MAX_DEFAULT:
         raise ValueError(
             f"z_max must satisfy {Z_MIN} < z_max <= {Z_MAX_DEFAULT}, got {z_max}: the survey table and the "
@@ -100,7 +108,8 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
         unlensed = UnlensedPeakMags(source, survey.passbands, rest_window, node_label="unlensed")
     else:
         unlensed = None
-    lens = build_lens_nodes(source_z.redshift, tilt_sigma=tilt_sigma, unlensed_peaks=unlensed)
+    lens = build_lens_nodes(source_z.redshift, tilt_sigma=tilt_sigma, unlensed_peaks=unlensed,
+                            mu_margin_mag=mu_margin_mag)
     lensed = UnresolvedStrongLensModel(
         source,
         macro_magnifications=lens.system.macro_magnifications,
@@ -122,5 +131,5 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
         "sampling": "mu_bounded" if mu_bounded else "caustic",
     }
     if mu_bounded:
-        settings |= bound_settings()
+        settings |= bound_settings(mu_margin_mag)
     return SimulationSetup(model=lensed, survey=survey, rest_window=rest_window, settings=settings)

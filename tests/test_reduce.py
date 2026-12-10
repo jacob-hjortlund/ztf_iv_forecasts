@@ -247,6 +247,8 @@ def test_the_table_of_a_bounded_run_records_its_bound(tmp_path):
     _write_run(tmp_path, 1, [[0.1, 0.2]], settings=SETTINGS | {"sampling": "mu_bounded"} | bound)
     meta = {key.decode(): json.loads(value) for key, value in pq.read_schema(rd.reduce_run(tmp_path, "Ia", 1)).metadata.items()}
     assert meta["sampling"] == "mu_bounded" and {key: meta[key] for key in bound} == bound
+    _write_run(tmp_path, 2, [[0.1]], settings=SETTINGS | {"sampling": "mu_bounded"} | bound | {"mu_margin_mag": 0.75})
+    assert json.loads(pq.read_schema(rd.reduce_run(tmp_path, "Ia", 2)).metadata[b"mu_margin_mag"]) == 0.75
 
 
 def test_the_table_records_the_reddening_recalibration_of_its_run(tmp_path):

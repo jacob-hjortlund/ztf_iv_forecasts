@@ -125,3 +125,31 @@ def test_the_recording_script_refuses_to_overwrite_the_record_from_later_code():
     with pytest.raises(SystemExit, match="refusing to write draws_5359725.json.*not 53597255698a"):
         module.main()
     assert record.read_bytes() == before
+
+
+BOUND_RECORD = json.loads((Path(__file__).parent / "data" / "bound_draws_7bc4716.json").read_text())
+
+
+@pytest.mark.parametrize("sn_class", sorted(BOUND_RECORD["classes"]))
+def test_a_bounded_setup_with_the_default_margin_draws_what_it_drew_at_7bc4716(sn_class):
+    """The graph of a bounded setup up to its bound node, recorded by ``data/record_bound_draws.py`` before
+    the margin became a run option; no lens solve, so every value must be equal."""
+    recorded = BOUND_RECORD["classes"][sn_class]
+    setup = build_setup(sn_class, lf_model=recorded["lf_model"], mu_bounded=True)
+    bound = setup.model.setters["macro_magnifications"].dependency.setters["mu_min"].dependency
+    state = bound.sample_parameters(num_samples=5, rng_info=np.random.default_rng([300, SN_CLASSES.index(sn_class)]))
+    _assert_same_draws(_flattened(state), recorded["state"])
+
+
+def test_the_bound_recording_script_refuses_to_overwrite_its_record_from_later_code():
+    import importlib.util
+
+    script = Path(__file__).parent / "data" / "record_bound_draws.py"
+    spec = importlib.util.spec_from_file_location("record_bound_draws", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    record = script.with_name("bound_draws_7bc4716.json")
+    before = record.read_bytes()
+    with pytest.raises(SystemExit, match="refusing to write bound_draws_7bc4716.json"):
+        module.main()
+    assert record.read_bytes() == before

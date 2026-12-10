@@ -101,3 +101,40 @@ def test_the_bound_of_a_system_from_its_unlensed_peaks_and_lens_redshift():
     many = system_bound(np.array([g, 15.0]), np.array([r, 15.0]), np.array([i, 15.0]), np.array([FAR, FAR]))
     assert many[0][1] < 1.0 and np.isnan(many[1][1])                 # a bright supernova: caustic mode
     assert many[2].tolist() == [True, False]
+
+
+
+# The margin as a run option.
+
+
+def test_the_margin_changes_the_minimum_as_the_formula_says():
+    factor = 10 ** (0.4 * 0.75)                                               # about 1.995
+    assert bounded_mu_min(40.0, mu_margin_mag=0.75) == pytest.approx(40.0 / factor)
+    assert bounded_mu_min(1000.0, mu_margin_mag=0.75) == MU_CAP                # the cap is unchanged
+    assert bounded_mu_min(MU_FLOOR * factor, mu_margin_mag=0.75) == pytest.approx(MU_FLOOR)
+    assert np.isnan(bounded_mu_min(MU_FLOOR * factor * 0.999, mu_margin_mag=0.75))   # the floor is unchanged
+    assert not np.isnan(bounded_mu_min(10.0, mu_margin_mag=0.75)) and np.isnan(bounded_mu_min(10.0))
+    from ztf_iv_forecasts.magnification_bound import system_bound
+
+    g, r, i = _unlensed([40.0, None, None], magnitude_limits(FAR))
+    assert system_bound(g, r, i, FAR, mu_margin_mag=0.75)[1] == pytest.approx(40.0 / factor)
+    assert bound_settings(mu_margin_mag=0.75)["mu_margin_mag"] == 0.75
+    assert bound_settings() == bound_settings(mu_margin_mag=MU_MARGIN_MAG)
+    assert bounded_mu_min(40.0, mu_margin_mag=conditions.MIN_MARGIN_MAG) == pytest.approx(40.0 / 10 ** 0.2)
+
+
+@pytest.mark.parametrize("margin", [0.49, 0.0, -1.0, np.nan, np.inf])
+def test_a_margin_below_the_minimum_or_not_finite_is_refused(margin):
+    from ztf_iv_forecasts.magnification_bound import system_bound
+
+    for call in (lambda: bounded_mu_min(100.0, mu_margin_mag=margin),
+                 lambda: system_bound(20.0, 20.0, 20.0, FAR, mu_margin_mag=margin),
+                 lambda: bound_settings(mu_margin_mag=margin)):
+        with pytest.raises(ValueError, match="mu_margin_mag"):
+            call()
+
+
+def test_the_smallest_margin_is_one_definition_with_the_reports():
+    from ztf_iv_forecasts import report
+
+    assert conditions.MIN_MARGIN_MAG == 0.5 and report.MIN_FAINT_MARGIN_MAG is conditions.MIN_MARGIN_MAG
