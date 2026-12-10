@@ -15,7 +15,9 @@
 #       --export=ALL,SN_CLASS=Ia,NUM_SAMPLES=20000,OUT_DIR=<scratch>/ztf_iv/runs,REPO_DIR=$PWD,ENV_NAME=<env> \
 #       scripts/sunrise_simulate.sbatch
 # Optional variables: OVERWRITE=1 passes --overwrite (to resubmit a failed seed, which removes
-# that class and seed's old files); BATCH_SIZE=<n> passes --batch-size (lowers worker memory).
+# that class and seed's old files); BATCH_SIZE=<n> passes --batch-size (lowers worker memory);
+# LF_MODEL=<name> passes --lf-model, the luminosity-function model of the core-collapse classes
+# (vincenzi21, the default, or goldstein19; an unknown name stops the task before anything is deleted).
 set -euo pipefail
 
 missing=0
@@ -66,7 +68,8 @@ echo "Running $SN_CLASS seed $SLURM_ARRAY_TASK_ID ($NUM_SAMPLES systems) on $(ho
 echo "Output: $OUT_DIR"
 
 python -u -m ztf_iv_forecasts.simulate --sn-class "$SN_CLASS" --num-samples "$NUM_SAMPLES" \
-    --seed "$SLURM_ARRAY_TASK_ID" --out "$OUT_DIR" --num-jobs "${SLURM_CPUS_PER_TASK:-1}" ${extra_args[@]+"${extra_args[@]}"}
+    --seed "$SLURM_ARRAY_TASK_ID" --out "$OUT_DIR" --num-jobs "${SLURM_CPUS_PER_TASK:-1}" \
+    --lf-model "${LF_MODEL:-vincenzi21}" ${extra_args[@]+"${extra_args[@]}"}
 
 python -u -m ztf_iv_forecasts.reduce --run-dir "$OUT_DIR" --sn-class "$SN_CLASS" \
     --seed "$SLURM_ARRAY_TASK_ID" --delete-parts

@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
 from lightcurvelynx.survey_info import SurveyInfo
 
-from ztf_iv_forecasts.conditions import SN_CLASSES
+from ztf_iv_forecasts.conditions import DEFAULT_LF_MODEL, SN_CLASSES
 from ztf_iv_forecasts.lens_system import build_lens_nodes
 from ztf_iv_forecasts.sky import SkyPositionSampler, milky_way_dust
-from ztf_iv_forecasts.sources_cc import build_cc_source
+from ztf_iv_forecasts.sources_cc import build_cc_source, check_lf_model
 from ztf_iv_forecasts.sources_ia import build_snia_source
 from ztf_iv_forecasts.survey import N_NIGHTS, REST_WINDOW, T0_MAX, T0_MIN, nightly_survey
 from ztf_iv_forecasts.unresolved import UnresolvedStrongLensModel
@@ -33,7 +33,8 @@ class SimulationSetup:
     settings: dict
 
 
-def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NIGHTS) -> SimulationSetup:
+def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NIGHTS,
+                lf_model=DEFAULT_LF_MODEL) -> SimulationSetup:
     """Build the lensed model, the survey and the rest-frame window for one supernova class.
 
     The Milky Way dust is an observer-frame effect on the ``lensed`` model, so it dims the
@@ -50,6 +51,10 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
         Draw lens velocity dispersions from the sigma^4-weighted function. Default: True.
     n_nights : int, optional
         Number of nights in the observation table. Default: ``N_NIGHTS``.
+    lf_model : str, optional
+        The luminosity-function model of the core-collapse classes, one of ``conditions.LF_MODELS``
+        (see ``sources_cc``). It is checked, and recorded in the settings, for SN Ia too, whose source
+        it leaves unchanged. Default: ``"vincenzi21"``.
 
     Returns
     -------
@@ -59,10 +64,12 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
     Raises
     ------
     ValueError
-        If ``sn_class`` is not one of ``SN_CLASSES``, or ``z_max`` is outside ``(Z_MIN, Z_MAX_DEFAULT]``.
+        If ``sn_class`` is not one of ``SN_CLASSES``, ``z_max`` is outside ``(Z_MIN, Z_MAX_DEFAULT]`` or
+        ``lf_model`` is not one of ``conditions.LF_MODELS``.
     """
     if sn_class not in SN_CLASSES:
         raise ValueError(f"Unknown supernova class {sn_class!r}; expected one of {SN_CLASSES}.")
+    check_lf_model(lf_model)
     if not Z_MIN < z_max <= Z_MAX_DEFAULT:
         raise ValueError(
             f"z_max must satisfy {Z_MIN} < z_max <= {Z_MAX_DEFAULT}, got {z_max}: the survey table and the "
@@ -78,7 +85,7 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
     if sn_class == "Ia":
         source = build_snia_source(**source_params)
     else:
-        source = build_cc_source(sn_class, **source_params)
+        source = build_cc_source(sn_class, lf_model=lf_model, **source_params)
 
     lens = build_lens_nodes(source_z.redshift, tilt_sigma=tilt_sigma)
     lensed = UnresolvedStrongLensModel(
@@ -99,5 +106,6 @@ def build_setup(sn_class, *, z_max=Z_MAX_DEFAULT, tilt_sigma=True, n_nights=N_NI
         "tilt_sigma": tilt_sigma,
         "n_nights": n_nights,
         "rest_window": rest_window,
+        "lf_model": lf_model,
     }
     return SimulationSetup(model=lensed, survey=nightly_survey(n_nights), rest_window=rest_window, settings=settings)

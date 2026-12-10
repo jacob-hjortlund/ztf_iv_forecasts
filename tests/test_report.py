@@ -507,3 +507,32 @@ def test_the_help_says_the_slices_are_evaluated_in_the_standard_order(capsys):
     with pytest.raises(SystemExit):
         main(["--help"])
     assert "standard order" in " ".join(capsys.readouterr().out.split())
+
+
+# The guard against mixing luminosity-function models within a class.
+
+
+def test_the_record_gives_each_classs_luminosity_function_models(reduced, tmp_path):
+    _record_reduction(reduced / "Ia_seed1_reduced.parquet", lf_model="vincenzi21")    # Ia seed 2 records none
+    _record_reduction(reduced / "IIn_seed1_reduced.parquet", lf_model="goldstein19")
+    out = tmp_path / "report"
+    main(["--reduced", str(reduced), "--out", str(out), "--seed", "1", "--slices", "cadence_only", "--n-realisations", "1"])
+    meta = json.loads((out / "report_meta.json").read_text())
+    assert meta["run_settings"]["Ia"]["lf_model"] == ["vincenzi21"]      # a table without the key counts as vincenzi21
+    assert meta["run_settings"]["IIn"]["lf_model"] == ["goldstein19"]
+
+
+def test_a_class_that_mixes_luminosity_function_models_is_refused_before_anything_is_loaded(reduced, tmp_path,
+                                                                                             monkeypatch, capsys):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the samples were loaded")
+
+    _write(reduced, "IIn", 2, [27.0], [1.0])
+    _record_reduction(reduced / "IIn_seed2_reduced.parquet", lf_model="goldstein19")   # IIn seed 1 records none
+    monkeypatch.setattr("ztf_iv_forecasts.report._load_samples", refuse)
+    out = tmp_path / "report"
+    with pytest.raises(SystemExit) as stopped:
+        main(["--reduced", str(reduced), "--out", str(out), "--seed", "1"])
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "IIn" in err and "lf_model" in err and "goldstein19" in err and "vincenzi21" in err
+    assert not out.exists()

@@ -29,7 +29,14 @@ import pandas as pd
 
 from ztf_iv_forecasts.conditions import DEPTH_5SIGMA, FILTERS, MAX_EXPOSURES, SN_CLASSES, SR_PER_1000_DEG2
 from ztf_iv_forecasts.cosmology import distmod
-from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share, load_reduced
+from ztf_iv_forecasts.reduced_io import (
+    FAILURE_GATE,
+    RUN_SETTING_DEFAULTS,
+    failed_share,
+    load_reduced,
+    run_settings,
+    schema_record,
+)
 
 COMPARISON_CLASS = "Ia"
 # Peak magnitude minus the lens's distance modulus below which a system counts as bright.
@@ -232,9 +239,36 @@ def _table(header, rows) -> list[str]:
     return lines + ["| " + " | ".join(row) + " |" for row in rows]
 
 
+def run_settings_by_class(paths) -> dict[str, dict[str, list]]:
+    """For each class with rows in the reduced files ``paths``, the distinct values of each run setting
+    (``reduced_io.RUN_SETTING_DEFAULTS``) that its files record, in the order of ``paths``; a file that
+    records none has the setting's default.
+
+    Raises
+    ------
+    ValueError
+        If a class's files mix two values of a setting: they draw different populations, which one
+        summary row must not pool.
+    """
+    by_class = {}
+    for path in paths:
+        settings = run_settings(schema_record(path))
+        for sn_class in pd.read_parquet(path, columns=["sn_class"])["sn_class"].unique():
+            values = by_class.setdefault(str(sn_class), {key: [] for key in RUN_SETTING_DEFAULTS})
+            for key, value in settings.items():
+                if value not in values[key]:
+                    values[key].append(value)
+    mixed = [f"the reduced tables of {sn_class} mix {key} values {values}"
+             for sn_class, keys in sorted(by_class.items()) for key, values in keys.items() if len(values) > 1]
+    if mixed:
+        raise ValueError("; ".join(mixed) + ": summarise each setting separately")
+    return by_class
+
+
 def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
-    """Write a Markdown table with one row per class, the tilted-versus-plain SN Ia comparison if
-    ``plain_paths`` is given, the failure gate line, a convergence table per class and how to read them.
+    """Write a Markdown table with one row per class, a table of the run settings of each class (see
+    ``run_settings_by_class``), the tilted-versus-plain SN Ia comparison if ``plain_paths`` is given,
+    the failure gate line, a convergence table per class and how to read them.
 
     The marginalised rates use the magnifications of every class in ``reduced_paths`` (not those of
     ``plain_paths``).
@@ -244,11 +278,12 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
     FileNotFoundError
         If ``reduced_paths`` is empty.
     ValueError
-        If the tables hold no rows of a known class, or ``plain_paths`` is given and the tilted or the
-        plain tables hold no rows of ``COMPARISON_CLASS``.
+        If the tables hold no rows of a known class, a class's tables mix two values of a run setting, or
+        ``plain_paths`` is given and the tilted or the plain tables hold no rows of ``COMPARISON_CLASS``.
     """
     if not reduced_paths:
         raise FileNotFoundError("no reduced tables to summarise")
+    settings = run_settings_by_class(reduced_paths)
     df = load_reduced(reduced_paths)
     classes = [c for c in SN_CLASSES if c in set(df["sn_class"])]
     if not classes:
@@ -263,6 +298,12 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
         f"the deepest stacked depth and at peak_mag - distmod(z_lens) < {M_CUT}: an upper bound on what "
         "the deepest strategy could identify, since it ignores the requirements on detections, filters "
         "and span. Choose the production size from ess_bright.",
+        "",
+        "Run settings of each class, as its reduced tables record them (a table that records none counts as "
+        + ", ".join(f"{key} {default}" for key, default in RUN_SETTING_DEFAULTS.items()) + "):",
+        "",
+        *_table(["class", *RUN_SETTING_DEFAULTS], [[c, *(settings[c][key][0] for key in RUN_SETTING_DEFAULTS)]
+                                                   for c in classes]),
     ]
     if plain_paths is not None:
         if COMPARISON_CLASS not in stats:

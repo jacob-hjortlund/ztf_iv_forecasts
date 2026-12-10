@@ -31,7 +31,10 @@ The columns of the reduced table:
   and north of the lens); empty for a failed system.
 
 The table's schema metadata records the reduction, as JSON values: ``faint_margin``,
-``reduce_commit`` (this repository's HEAD) and ``num_samples``.
+``reduce_commit`` (this repository's HEAD) and ``num_samples``; and the settings of the run that the
+report and the pilot summary check (``reduced_io.RUN_SETTING_DEFAULTS``): ``lf_model``, the
+luminosity-function model of the core-collapse classes, taken from the run's metadata, or
+``"vincenzi21"`` for a run whose metadata predates the key.
 """
 
 import argparse
@@ -47,6 +50,7 @@ import pyarrow.parquet as pq
 
 from ztf_iv_forecasts.conditions import AB_ZP_NJY, DEPTH_5SIGMA, FILTERS, MAX_EXPOSURES, NIGHT_FRACTION, SN_CLASSES
 from ztf_iv_forecasts.reduced_io import FAILURE_GATE, failed_share, load_reduced  # noqa: F401 (re-exported)
+from ztf_iv_forecasts.reduced_io import run_settings
 from ztf_iv_forecasts.simulate import git_head, part_files
 from ztf_iv_forecasts.weights import rate_weight
 
@@ -266,7 +270,8 @@ def _reduce_parts(parts, partial, out, settings, seed, faint_margin_mag):
     """Reduce the simulation output ``parts`` into ``partial``, then rename it to ``out`` if it holds
     the run's ``num_samples`` rows; otherwise remove it and raise RuntimeError."""
     num_samples = settings["num_samples"]
-    reduction = {"faint_margin": faint_margin_mag, "reduce_commit": git_head(), "num_samples": num_samples}
+    reduction = {"faint_margin": faint_margin_mag, "reduce_commit": git_head(), "num_samples": num_samples,
+                 **run_settings(settings)}
     schema = _SCHEMA.with_metadata({key: json.dumps(value) for key, value in reduction.items()})
     sample_id = 0
     with pq.ParquetWriter(partial, schema) as writer:

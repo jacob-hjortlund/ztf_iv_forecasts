@@ -1,7 +1,10 @@
+import json
 import warnings
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from ztf_iv_forecasts.conditions import DEPTH_5SIGMA, MAX_EXPOSURES, SR_PER_1000_DEG2
@@ -279,3 +282,35 @@ def test_the_plain_draw_is_not_part_of_the_magnification_pool(tmp_path):
     alone, compared = ((tmp_path / name).read_text() for name in ("alone.md", "compared.md"))
     assert alone.split("Failure gate")[1] == compared.split("Failure gate")[1]
     assert alone.split("\n\n")[0] == compared.split("\n\n")[0]  # the main table
+
+
+def _write_recorded(path, frame, **record):
+    """Write ``frame`` to ``path`` with ``record`` as the JSON values of its schema metadata."""
+    table = pa.Table.from_pandas(frame, preserve_index=False)
+    metadata = {**(table.schema.metadata or {}), **{k.encode(): json.dumps(v).encode() for k, v in record.items()}}
+    pq.write_table(table.replace_schema_metadata(metadata), path)
+    return [path]
+
+
+def test_the_summary_states_the_luminosity_function_model_of_each_class(tmp_path):
+    paths = _write_recorded(tmp_path / "Ia_seed1_reduced.parquet", _frame())          # no record: vincenzi21
+    paths += _write_recorded(tmp_path / "IIn_seed1_reduced.parquet", _frame().assign(sn_class="IIn"),
+                             lf_model="goldstein19")
+    write_summary(paths, tmp_path / "summary.md")
+    lines = (tmp_path / "summary.md").read_text().splitlines()
+    assert "| class | lf_model |" in "\n".join(lines)
+    assert any(line.startswith("| Ia | vincenzi21 |") for line in lines)
+    assert any(line.startswith("| IIn | goldstein19 |") for line in lines)
+
+
+def test_the_summary_refuses_a_class_that_mixes_luminosity_function_models(tmp_path):
+    paths = _write_recorded(tmp_path / "IIn_seed1_reduced.parquet", _frame().assign(sn_class="IIn"))
+    paths += _write_recorded(tmp_path / "IIn_seed2_reduced.parquet", _frame().assign(sn_class="IIn", seed=2),
+                             lf_model="goldstein19")
+    with pytest.raises(ValueError, match="IIn.*lf_model"):
+        write_summary(paths, tmp_path / "summary.md")
+    assert not (tmp_path / "summary.md").exists()
+    # A table without the key counts as vincenzi21, so it may be mixed with one that records it.
+    _write_recorded(tmp_path / "IIn_seed2_reduced.parquet", _frame().assign(sn_class="IIn", seed=2),
+                    lf_model="vincenzi21")
+    write_summary(paths, tmp_path / "summary.md")

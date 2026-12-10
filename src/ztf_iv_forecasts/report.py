@@ -17,7 +17,10 @@ Run as ``python -m ztf_iv_forecasts.report``; it writes ``strategy_table.parquet
 files' footers before it loads anything, then writes ``report_meta.json`` before evaluating and again,
 with ``table_rows``, at the end. The record holds the arguments, the files read per class (name, seed,
 rows), the classes of ``conditions.SN_CLASSES`` without a file (``missing_classes``, also logged), the
-distinct ``reduce_commit`` and ``faint_margin`` of each class's files, this repository's commit and
+distinct ``reduce_commit`` and ``faint_margin`` of each class's files, the distinct run settings of
+each class's files (``run_settings``: the luminosity-function model ``lf_model``, where a file that
+records none counts as ``"vincenzi21"``; a class whose files mix two values is refused before anything
+is evaluated), this repository's commit and
 whether its tracked files are modified, the cuts, the chunk size and numpy's version. Besides numpy,
 pandas and pyarrow, only the light modules are imported; they need astropy (``cosmology.py``, for the
 distance modulus) but not torch, caustics, lightcurvelynx or sncosmo, so the report runs without the
@@ -51,7 +54,7 @@ from ztf_iv_forecasts.rates import (
     weighted_quantile,
     weighted_quantile_errors,
 )
-from ztf_iv_forecasts.reduced_io import load_reduced
+from ztf_iv_forecasts.reduced_io import RUN_SETTING_DEFAULTS, load_reduced, run_settings, schema_record
 from ztf_iv_forecasts.strategies import REFERENCE, named_slices, strategy_grid
 
 logger = logging.getLogger(__name__)
@@ -93,8 +96,9 @@ def _reduced_files(reduced_dir) -> dict[str, list[Path]]:
 
 def _file_records(files) -> dict[str, list[dict]]:
     """For each class of `files` (as ``_reduced_files`` gives them), each file's name, seed and number
-    of rows, and the ``reduce_commit`` and ``faint_margin`` of the reduction record in its schema
-    metadata (None where it has none). Only the parquet footers are read.
+    of rows, the ``reduce_commit`` and ``faint_margin`` of the reduction record in its schema metadata
+    (None where it has none), and the run settings it records (``reduced_io.run_settings``, with their
+    defaults where it records none). Only the parquet footers are read.
 
     Raises ValueError for a file whose number of rows differs from the number of simulated systems it
     records (``num_samples``): it does not hold every system of its run. A file without that record is
@@ -104,18 +108,18 @@ def _file_records(files) -> dict[str, list[dict]]:
     for sn_class, paths in files.items():
         records[sn_class] = []
         for path in paths:
-            metadata = pq.read_metadata(path)
-            recorded = {key.decode(): json.loads(value) for key, value in (metadata.metadata or {}).items()
-                        if key.decode() in ("num_samples", *_REDUCTION_KEYS)}
+            num_rows = pq.read_metadata(path).num_rows
+            recorded = schema_record(path)
             num_samples = recorded.get("num_samples")
-            if num_samples is not None and num_samples != metadata.num_rows:
+            if num_samples is not None and num_samples != num_rows:
                 raise ValueError(
-                    f"{path} has {metadata.num_rows} rows but records num_samples = {num_samples}: "
+                    f"{path} has {num_rows} rows but records num_samples = {num_samples}: "
                     "it does not hold every simulated system of its run"
                 )
             records[sn_class].append({
-                "name": path.name, "seed": int(_REDUCED_NAME.fullmatch(path.name)["seed"]), "rows": metadata.num_rows,
+                "name": path.name, "seed": int(_REDUCED_NAME.fullmatch(path.name)["seed"]), "rows": num_rows,
                 "reduce_commit": recorded.get("reduce_commit"), "faint_margin": recorded.get("faint_margin"),
+                **run_settings(recorded),
             })
     return records
 
@@ -360,6 +364,20 @@ def _reductions(records) -> dict[str, dict[str, list]]:
     return reductions
 
 
+def _run_settings(records) -> dict[str, dict[str, list]]:
+    """For each class, the distinct values of each run setting (``reduced_io.RUN_SETTING_DEFAULTS``) its
+    files record, in order of seed; a file that records none has the setting's default."""
+    return {sn_class: {key: list(dict.fromkeys(f[key] for f in files)) for key in RUN_SETTING_DEFAULTS}
+            for sn_class, files in records.items()}
+
+
+def _mixing_errors(settings) -> list[str]:
+    """One message for each class whose files mix more than one value of a run setting: the simulations
+    of such a class would be pooled into one sample although they draw different populations."""
+    return [f"the reduced files of {sn_class} mix {key} values {values}: a class's files must share one"
+            for sn_class, keys in sorted(settings.items()) for key, values in keys.items() if len(values) > 1]
+
+
 def _brightening_errors(mag_shifts, reductions) -> list[str]:
     """Check each brightening shift against the faint margin of its class's reduction.
 
@@ -423,7 +441,8 @@ def main(argv=None):
         parser.error(f"--class-mag-shift names classes without reduced files in {args.reduced}: {without_files}")
     records = _file_records(files)
     reductions = _reductions(records)
-    errors = _brightening_errors(mag_shifts, reductions)
+    settings = _run_settings(records)
+    errors = _mixing_errors(settings) + _brightening_errors(mag_shifts, reductions)
     if errors:
         parser.error("; ".join(errors))
     missing_classes = [sn_class for sn_class in SN_CLASSES if sn_class not in files]
@@ -449,6 +468,7 @@ def main(argv=None):
         "files": {sn_class: [{key: f[key] for key in ("name", "seed", "rows")} for f in class_files]
                   for sn_class, class_files in records.items()},
         "reductions": reductions,
+        "run_settings": settings,
         **_code_version(),
         "cuts": asdict(Cuts()),
         "numpy_version": np.__version__,

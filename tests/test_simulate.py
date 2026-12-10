@@ -1,6 +1,8 @@
 import json
+import os
 import re
 import subprocess
+from pathlib import Path
 
 import nested_pandas as npd
 import numpy as np
@@ -87,7 +89,7 @@ def test_a_run_uses_the_class_stream_and_writes_its_metadata_last(tmp_path, monk
 
 
 @pytest.mark.parametrize("bad", [{"num_samples": 0}, {"batch_size": 0}, {"num_jobs": 0}, {"z_max": 2.5},
-                                 {"sn_class": "Ibn"}, {"seed": -1}])
+                                 {"sn_class": "Ibn"}, {"seed": -1}, {"lf_model": "goldstein"}])
 def test_a_bad_call_leaves_earlier_output_alone(tmp_path, bad):
     args = {"sn_class": "Ia", "num_samples": 2, "seed": 1, "batch_size": 1000, "num_jobs": 1, "z_max": 0.8} | bad
     stem = f"{args['sn_class']}_seed{args['seed']}"
@@ -139,6 +141,30 @@ def test_existing_output_is_not_overwritten_silently(tmp_path):
 def test_the_command_line_rejects_an_unknown_class(tmp_path):
     with pytest.raises(SystemExit):
         main(["--sn-class", "Ibn", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path)])
+    with pytest.raises(SystemExit):
+        main(["--sn-class", "II", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path), "--lf-model", "li11"])
+
+
+def test_the_command_line_passes_the_luminosity_function_model(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(simulate, "run", lambda *args, **kwargs: calls.append(kwargs) or [])
+    base = ["--sn-class", "II", "--num-samples", "1", "--seed", "1", "--out", str(tmp_path)]
+    main(base)
+    main([*base, "--lf-model", "goldstein19"])
+    assert [call["lf_model"] for call in calls] == ["vincenzi21", "goldstein19"]
+
+
+def test_a_run_records_its_luminosity_function_model(tmp_path, monkeypatch):
+    def fake_simulate(model, num_samples, survey, **kwargs):
+        kwargs["output_file_path"].write_text("x")
+        return kwargs["output_file_path"]
+
+    monkeypatch.setattr(simulate, "simulate_lightcurves", fake_simulate)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    run("IIn", 2, 4, tmp_path, lf_model="goldstein19")
+    run("IIn", 2, 5, tmp_path)
+    assert json.loads((tmp_path / "IIn_seed4_meta.json").read_text())["lf_model"] == "goldstein19"
+    assert json.loads((tmp_path / "IIn_seed5_meta.json").read_text())["lf_model"] == "vincenzi21"
 
 
 def test_a_runs_files_are_matched_by_exact_name(tmp_path):
@@ -162,3 +188,34 @@ def test_overwriting_one_seed_leaves_other_seeds_alone(tmp_path):
     run("Ia", 1, 1, tmp_path, z_max=0.8)                    # seed 10's files must not block seed 1
     run("Ia", 1, 1, tmp_path, z_max=0.8, overwrite=True)    # nor be deleted by it
     assert {name: (tmp_path / name).stat().st_mtime_ns for name in before} == before
+
+
+def _run_job_script(tmp_path, **variables):
+    """Run scripts/sunrise_simulate.sbatch with stand-ins for micromamba and python; return the arguments
+    each python call received, one line per call."""
+    root = Path(__file__).resolve().parents[1]
+    bin_dir, log = tmp_path / "bin", tmp_path / "calls.txt"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "python").write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+    (bin_dir / "mamba").write_text("#!/bin/sh\necho 'micromamba() { :; }'\n")
+    for stub in ("python", "mamba"):
+        (bin_dir / stub).chmod(0o755)
+    (tmp_path / "maps" / "sfd").mkdir(parents=True, exist_ok=True)
+    for name in ("SFD_dust_4096_ngp.fits", "SFD_dust_4096_sgp.fits"):
+        (tmp_path / "maps" / "sfd" / name).write_text("x")
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "MAMBA_EXE": str(bin_dir / "mamba"), "SN_CLASS": "IIn",
+           "NUM_SAMPLES": "10", "OUT_DIR": str(tmp_path / "out"), "REPO_DIR": str(root), "ENV_NAME": "env",
+           "ZTF_IV_DUSTMAPS_DIR": str(tmp_path / "maps"), "SLURM_ARRAY_TASK_ID": "3", **variables}
+    if log.exists():
+        log.unlink()
+    subprocess.run(["bash", str(root / "scripts" / "sunrise_simulate.sbatch")], cwd=tmp_path, env=env, check=True,
+                   capture_output=True)
+    return log.read_text().splitlines()
+
+
+def test_the_job_script_passes_the_luminosity_function_model(tmp_path):
+    simulate_call, reduce_call = _run_job_script(tmp_path)
+    assert "-m ztf_iv_forecasts.simulate --sn-class IIn" in simulate_call and "--lf-model vincenzi21" in simulate_call
+    assert "-m ztf_iv_forecasts.reduce" in reduce_call
+    simulate_call, _ = _run_job_script(tmp_path, LF_MODEL="goldstein19")
+    assert "--lf-model goldstein19" in simulate_call

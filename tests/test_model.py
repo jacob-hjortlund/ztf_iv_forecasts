@@ -14,9 +14,29 @@ def test_classes_and_settings():
     assert SN_CLASSES == ("Ia", "II", "IIb", "IIn", "Ib", "Ic", "Ic-BL")
     setup = build_setup("Ia", z_max=1.2, tilt_sigma=False, n_nights=900)
     assert setup.settings == {"sn_class": "Ia", "z_min": 0.01, "z_max": 1.2, "tilt_sigma": False,
-                              "n_nights": 900, "rest_window": (-25.0, 110.0)}
+                              "n_nights": 900, "rest_window": (-25.0, 110.0), "lf_model": "vincenzi21"}
     with pytest.raises(ValueError):
         build_setup("Ibn")
+
+
+def _source_draws(setup, seed=3):
+    state = setup.model.source_model.sample_parameters(num_samples=4, rng_info=np.random.default_rng(seed))
+    return {key: np.asarray(value).tolist() for key, value in state.to_dict().items()}
+
+
+def test_the_luminosity_function_model_is_checked_and_recorded():
+    with pytest.raises(ValueError, match="li11"):
+        build_setup("Ia", lf_model="li11")                              # checked for SN Ia too
+    with pytest.raises(ValueError, match="li11"):
+        build_setup("II", lf_model="li11")
+    goldstein = build_setup("IIn", lf_model="goldstein19")
+    assert goldstein.settings["lf_model"] == "goldstein19"
+    assert "peak_mag_b.peak_mag_b" in _source_draws(goldstein)
+    assert "peak_mag_b.peak_mag_b" not in _source_draws(build_setup("IIn"))
+    # For SN Ia the model changes nothing but the record.
+    ia = build_setup("Ia", lf_model="goldstein19")
+    assert ia.settings["lf_model"] == "goldstein19"
+    assert _source_draws(ia) == _source_draws(build_setup("Ia"))
 
 
 def test_z_max_is_bounded_by_the_redshift_range_the_survey_is_built_for():

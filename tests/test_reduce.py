@@ -143,9 +143,10 @@ FAILED = {"failed": True, "area": np.nan, "num_images": 0, "delays": [np.nan] * 
 SOLVED = {"failed": False, "area": 1.0, "num_images": 2, "delays": NEAR, "peak_flux": 1e6}
 
 
-def _write_run(run_dir, seed, parts, *, failed=()):
+def _write_run(run_dir, seed, parts, *, failed=(), settings=SETTINGS):
     """A small simulation output for one run: one file per list of source redshifts in ``parts``; the
-    systems whose positions in the run are in ``failed`` are failed systems."""
+    systems whose positions in the run are in ``failed`` are failed systems. ``settings`` go into the
+    run's metadata."""
     stem = f"Ia_seed{seed}"
     names = [f"{stem}.parquet"] if len(parts) == 1 else [f"{stem}_part{i}.parquet" for i in range(len(parts))]
     position = 0
@@ -161,7 +162,7 @@ def _write_run(run_dir, seed, parts, *, failed=()):
         frame = npd.NestedFrame({"params": pd.Series(params, dtype=pd.ArrowDtype(params.type))})
         frame = frame.join_nested(pd.concat(curves), "lightcurve")
         frame.to_parquet(run_dir / name)
-    (run_dir / f"{stem}_meta.json").write_text(json.dumps(SETTINGS | {"seed": seed, "num_samples": position}))
+    (run_dir / f"{stem}_meta.json").write_text(json.dumps(settings | {"seed": seed, "num_samples": position}))
 
 
 def test_the_command_reduces_one_run_and_deletes_only_its_parts(tmp_path):
@@ -188,7 +189,14 @@ def test_the_table_records_its_reduction(tmp_path):
     meta = {key.decode(): json.loads(value) for key, value in pq.read_schema(reduced).metadata.items()}
     assert meta["faint_margin"] == 1.2 and meta["num_samples"] == 2
     assert isinstance(meta["reduce_commit"], str) and len(meta["reduce_commit"]) == 40
+    assert meta["lf_model"] == "vincenzi21"            # a run's metadata without the key: the only model then
     assert len(rd.load_reduced([reduced])) == 2
+
+
+def test_the_table_records_the_luminosity_function_model_of_its_run(tmp_path):
+    _write_run(tmp_path, 1, [[0.1, 0.2]], settings=SETTINGS | {"lf_model": "goldstein19"})
+    reduced = rd.reduce_run(tmp_path, "Ia", 1)
+    assert json.loads(pq.read_schema(reduced).metadata[b"lf_model"]) == "goldstein19"
 
 
 def test_a_run_with_a_missing_part_raises_and_keeps_the_earlier_table(tmp_path):

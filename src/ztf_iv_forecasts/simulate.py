@@ -14,6 +14,7 @@ import lightcurvelynx
 import numpy as np
 from lightcurvelynx.simulate import simulate_lightcurves
 
+from ztf_iv_forecasts.conditions import DEFAULT_LF_MODEL, LF_MODELS
 from ztf_iv_forecasts.model import SN_CLASSES, Z_MAX_DEFAULT, build_setup
 from ztf_iv_forecasts.sky import SFD_RECALIBRATION, check_dustmaps
 
@@ -133,6 +134,7 @@ def run(
     batch_size=1000,
     z_max=Z_MAX_DEFAULT,
     tilt_sigma=True,
+    lf_model=DEFAULT_LF_MODEL,
     overwrite=False,
     progress_bar=False,
 ) -> list[Path]:
@@ -142,6 +144,8 @@ def run(
     created or any earlier file of this class and seed is removed, so a bad call leaves earlier
     output alone. The metadata file ``{sn_class}_seed{seed}_meta.json`` is built before the
     simulation, so it records the code that ran, and written last, after the simulation succeeded.
+    ``lf_model`` is the luminosity-function model of the core-collapse classes (``build_setup``); an
+    unknown name raises ValueError before anything is deleted or simulated.
     Returns the paths of the simulation output.
     """
     check_dustmaps()
@@ -154,7 +158,7 @@ def run(
     if num_jobs < 1:
         raise ValueError(f"num_jobs must be at least 1, got {num_jobs}.")
     rng = run_rng(sn_class, seed)
-    setup = build_setup(sn_class, z_max=z_max, tilt_sigma=tilt_sigma)
+    setup = build_setup(sn_class, z_max=z_max, tilt_sigma=tilt_sigma, lf_model=lf_model)
     meta = run_metadata(setup.settings, num_samples=num_samples, seed=seed, num_jobs=num_jobs, batch_size=batch_size)
 
     out_dir = Path(out_dir)
@@ -195,6 +199,8 @@ def main(argv=None):
     parser.add_argument("--batch-size", type=int, default=1000)
     parser.add_argument("--z-max", type=float, default=Z_MAX_DEFAULT)
     parser.add_argument("--no-tilt", action="store_true")
+    parser.add_argument("--lf-model", choices=LF_MODELS, default=DEFAULT_LF_MODEL,
+                        help="luminosity-function model of the core-collapse classes (default: %(default)s)")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--progress", action="store_true")
     args = parser.parse_args(argv)
@@ -207,6 +213,7 @@ def main(argv=None):
         batch_size=args.batch_size,
         z_max=args.z_max,
         tilt_sigma=not args.no_tilt,
+        lf_model=args.lf_model,
         overwrite=args.overwrite,
         progress_bar=args.progress,
     )
