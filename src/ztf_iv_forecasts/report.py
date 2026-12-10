@@ -18,9 +18,10 @@ files' footers before it loads anything, then writes ``report_meta.json`` before
 with ``table_rows``, at the end. The record holds the arguments, the files read per class (name, seed,
 rows), the classes of ``conditions.SN_CLASSES`` without a file (``missing_classes``, also logged), the
 distinct ``reduce_commit`` and ``faint_margin`` of each class's files, the distinct run settings of
-each class's files (``run_settings``: the luminosity-function model ``lf_model`` and the sampling of
-source positions ``sampling``, where a file that records none counts as ``"vincenzi21"`` and
-``"caustic"``; a class whose files mix two values is refused before anything is evaluated), for each
+each class's files (``run_settings``: the luminosity-function model ``lf_model``, the sampling of
+source positions ``sampling`` and the reddening factor ``sfd_recalibration``, where a file that records
+none counts as ``"vincenzi21"``, ``"caustic"`` and 1.0; a class whose files mix two values is refused
+before anything is evaluated), for each
 magnification-bounded class the distinct settings of its bound (``mu_bounds``) and the checks of the
 cuts and the brightening shifts against it (``mu_bound_checks``, see ``_bound_errors``: a cut fainter
 than the bound's, or a shift that leaves less than ``MIN_FAINT_MARGIN_MAG`` of its margin, is refused),

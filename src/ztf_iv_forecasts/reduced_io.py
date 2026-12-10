@@ -16,8 +16,11 @@ FAILURE_GATE = 0.01
 # table without the key is taken to have: such a table was written before the setting existed, when
 # that value was the only one a run could have. ``lf_model`` is the luminosity-function model of the
 # core-collapse classes (conditions.LF_MODELS), ``sampling`` how the source positions were drawn
-# (conditions.SAMPLING_MODES).
-RUN_SETTING_DEFAULTS = {"lf_model": DEFAULT_LF_MODEL, "sampling": DEFAULT_SAMPLING}
+# (conditions.SAMPLING_MODES), and ``sfd_recalibration`` the factor by which the simulation multiplied
+# the SFD map's E(B-V) (sky.SFD_RECALIBRATION, 0.86 since the Schlafly & Finkbeiner 2011 recalibration;
+# 1.0, the raw map value, before it). The report and the pilot summary refuse a class whose tables mix
+# two values of any of them.
+RUN_SETTING_DEFAULTS = {"lf_model": DEFAULT_LF_MODEL, "sampling": DEFAULT_SAMPLING, "sfd_recalibration": 1.0}
 
 
 def load_reduced(paths, columns=None) -> pd.DataFrame:

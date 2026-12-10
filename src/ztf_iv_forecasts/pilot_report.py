@@ -25,7 +25,8 @@ positions magnified enough for its supernova to be bright: there the rates of al
 systems, their effective sample sizes, the kept systems' redshift quantile, the comparison with the
 plain draw and the marginalised cross-check are not defined, and are written as not available; the
 bright rate, its effective sample size, the largest share and the convergence tables stay. The summary
-refuses tables that mix luminosity-function models or sampling modes within a class.
+refuses tables that mix luminosity-function models, sampling modes or reddening factors
+(``sfd_recalibration``) within a class.
 """
 
 import argparse
@@ -359,8 +360,8 @@ def write_summary(reduced_paths, out_path, *, plain_paths=None) -> None:
         "Run settings of each class, as its reduced tables record them (a table that records none counts as "
         + ", ".join(f"{key} {default}" for key, default in RUN_SETTING_DEFAULTS.items()) + "):",
         "",
-        *_table(["class", *RUN_SETTING_DEFAULTS], [[c, *(settings[c][key][0] for key in RUN_SETTING_DEFAULTS)]
-                                                   for c in classes]),
+        *_table(["class", *RUN_SETTING_DEFAULTS],
+                [[c, *(str(settings[c][key][0]) for key in RUN_SETTING_DEFAULTS)] for c in classes]),
     ]
     if plain_paths is not None:
         if COMPARISON_CLASS not in stats:

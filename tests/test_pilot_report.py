@@ -380,3 +380,13 @@ def test_the_summary_refuses_a_class_that_mixes_sampling_modes(tmp_path):
     with pytest.raises(ValueError, match="Ia.*sampling"):
         write_summary(paths, tmp_path / "summary.md")
     assert not (tmp_path / "summary.md").exists()
+
+
+def test_the_summary_states_and_guards_the_reddening_recalibration(tmp_path):
+    paths = _write_recorded(tmp_path / "Ia_seed1_reduced.parquet", _frame(), sfd_recalibration=0.86)
+    write_summary(paths, tmp_path / "summary.md")
+    text = (tmp_path / "summary.md").read_text()
+    assert "| class | lf_model | sampling | sfd_recalibration |" in text and "| Ia | vincenzi21 | caustic | 0.86 |" in text
+    paths += _write_recorded(tmp_path / "Ia_seed2_reduced.parquet", _frame().assign(seed=2))   # no record: 1.0
+    with pytest.raises(ValueError, match="Ia.*sfd_recalibration"):
+        write_summary(paths, tmp_path / "other.md")

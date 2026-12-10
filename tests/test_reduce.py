@@ -249,6 +249,14 @@ def test_the_table_of_a_bounded_run_records_its_bound(tmp_path):
     assert meta["sampling"] == "mu_bounded" and {key: meta[key] for key in bound} == bound
 
 
+def test_the_table_records_the_reddening_recalibration_of_its_run(tmp_path):
+    _write_run(tmp_path, 1, [[0.1]], settings=SETTINGS | {"sfd_recalibration": 0.86})
+    _write_run(tmp_path, 2, [[0.1]])                     # a run's metadata from before the recalibration
+    recorded = [json.loads(pq.read_schema(rd.reduce_run(tmp_path, "Ia", seed)).metadata[b"sfd_recalibration"])
+                for seed in (1, 2)]
+    assert recorded == [0.86, 1.0]
+
+
 def test_the_table_records_the_luminosity_function_model_of_its_run(tmp_path):
     _write_run(tmp_path, 1, [[0.1, 0.2]], settings=SETTINGS | {"lf_model": "goldstein19"})
     reduced = rd.reduce_run(tmp_path, "Ia", 1)

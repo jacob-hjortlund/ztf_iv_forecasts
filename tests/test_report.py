@@ -600,3 +600,16 @@ def test_a_brightening_shift_of_a_bounded_class_is_checked_against_the_margin_of
         main(["--reduced", str(reduced), "--out", str(tmp_path / "b"), *BASE, "--class-mag-shift", "Ia=-0.6"])
     assert not (tmp_path / "b").exists()
     main(["--reduced", str(reduced), "--out", str(tmp_path / "c"), *BASE, "--class-mag-shift", "Ia=2.0"])  # fainter
+
+
+def test_a_class_that_mixes_reddening_recalibrations_is_refused(reduced, tmp_path, capsys):
+    _record_reduction(reduced / "Ia_seed2_reduced.parquet", sfd_recalibration=0.86)   # seed 1 records none: 1.0
+    with pytest.raises(SystemExit) as stopped:
+        main(["--reduced", str(reduced), "--out", str(tmp_path / "report"), *BASE])
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "Ia" in err and "sfd_recalibration" in err and "0.86" in err and "1.0" in err
+    _record_reduction(reduced / "Ia_seed1_reduced.parquet", sfd_recalibration=0.86)
+    main(["--reduced", str(reduced), "--out", str(tmp_path / "report"), *BASE])
+    meta = json.loads((tmp_path / "report" / "report_meta.json").read_text())
+    assert meta["run_settings"]["Ia"]["sfd_recalibration"] == [0.86]
+    assert meta["run_settings"]["IIn"]["sfd_recalibration"] == [1.0]

@@ -49,8 +49,9 @@ The table's schema metadata records the reduction, as JSON values: ``faint_margi
 ``reduce_commit`` (this repository's HEAD) and ``num_samples``; and the settings of the run that the
 report and the pilot summary check (``reduced_io.RUN_SETTING_DEFAULTS``), taken from the run's
 metadata: ``lf_model``, the luminosity-function model of the core-collapse classes (``"vincenzi21"``
-for a run whose metadata predates the key), and ``sampling``, how the source positions were drawn
-(``"caustic"`` for such a run). For a magnification-bounded run (``sampling == "mu_bounded"``) it also
+for a run whose metadata predates the key), ``sampling``, how the source positions were drawn
+(``"caustic"`` for such a run), and ``sfd_recalibration``, the factor applied to the SFD map's E(B-V)
+(1.0, the raw map value, for a run from before the recalibration). For a magnification-bounded run (``sampling == "mu_bounded"``) it also
 records the bound, as the run's metadata gives it: ``mu_cap``, ``mu_margin_mag``, ``mu_floor``, the
 absolute-magnitude cut ``m_cut`` and the deepest depth per filter ``deepest_depth``.
 """
