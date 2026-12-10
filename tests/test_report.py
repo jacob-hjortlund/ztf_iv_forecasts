@@ -226,6 +226,7 @@ def test_the_report_script_runs_from_any_directory_with_a_number_of_realisations
     assert "--n-realisations 7" in report
     assert all("-m ztf_iv_forecasts.figures --table out/strategy_table.parquet --out out/figures" in f
                for f in figures)
+    assert [f.split("--sn-class ")[1] for f in figures] == ["all", "Ia"]
     log.unlink()
     del env["N_REALISATIONS"]
     subprocess.run(["bash", str(root / "scripts" / "run_report.sh"), "in", "out"], cwd=tmp_path, env=env, check=True)

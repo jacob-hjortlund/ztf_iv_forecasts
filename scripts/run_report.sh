@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The report table of the four named slices (seed 1) from a directory of reduced tables, and its three figures.
+# The report table of the four named slices (seed 1) from a directory of reduced tables, and its three figures
+# for the classes summed and for SN Ia.
 # Usage: scripts/run_report.sh REDUCED_DIR OUTPUT_DIR [jobs=16]   (from any directory)
 # The number of realisations of each system's phase and noise is N_REALISATIONS (default 4).
 # Writes OUTPUT_DIR/strategy_table.parquet, strategy_table.csv, report_meta.json and OUTPUT_DIR/figures/*.pdf.
@@ -23,4 +24,6 @@ export PYTHONPATH="$ROOT/src"
 
 "$PY" -m ztf_iv_forecasts.report --reduced "$REDUCED" --out "$OUT" --seed 1 \
     --slices cadence_only common one_filter area_depth --num-jobs "$JOBS" --n-realisations "$N_REALISATIONS"
-"$PY" -m ztf_iv_forecasts.figures --table "$OUT/strategy_table.parquet" --out "$OUT/figures"
+for SN_CLASS in all Ia; do
+    "$PY" -m ztf_iv_forecasts.figures --table "$OUT/strategy_table.parquet" --out "$OUT/figures" --sn-class "$SN_CLASS"
+done

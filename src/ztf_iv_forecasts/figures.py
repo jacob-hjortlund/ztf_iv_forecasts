@@ -1,12 +1,17 @@
-"""The three figures of the analysis, drawn from the table of ``report.py``.
+"""The three figures of the analysis, drawn from the table of ``report.py`` for one class or the classes summed.
 
 ``plot_common_cadence`` shows the effect of cadence, alone and at fixed telescope time;
-``plot_filter_importance`` the yield before peak when one filter's cadence and exposures change;
-``plot_area_depth`` the trade between area and depth. A figure whose slice is absent from the table is
-still written, with a note saying so. Only numpy, pandas, matplotlib and the light modules are imported.
+``plot_filter_importance`` the yield before peak, relative to the reference strategy, when one filter's
+cadence and exposures change; ``plot_area_depth`` the trade between area and depth. Each names the class
+it draws in its title and prints under it the number of simulated systems and the effective sample size
+of the reference strategy for that class. Error bars are the table's Monte Carlo errors and are drawn
+only where the error is finite; a point whose effective sample size (of the quantity drawn) is below
+``ESS_MIN`` has an open symbol. A figure whose slice is absent from the table is still written, with a
+note saying so. Only numpy, pandas, matplotlib and the light modules are imported.
 
 Run as ``python -m ztf_iv_forecasts.figures``; it writes ``common_cadence.pdf``,
-``filter_importance.pdf`` and ``area_depth.pdf``.
+``filter_importance.pdf`` and ``area_depth.pdf``, with ``_<class>`` before ``.pdf`` for a class other
+than ``all``.
 """
 
 import argparse
@@ -18,95 +23,142 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+from matplotlib.colors import to_rgba  # noqa: E402
 
 from ztf_iv_forecasts.conditions import FILTERS  # noqa: E402
-from ztf_iv_forecasts.strategies import CADENCES, EXPOSURES  # noqa: E402
+from ztf_iv_forecasts.strategies import CADENCES, EXPOSURES, REFERENCE  # noqa: E402
 
 BLUE, ORANGE, GREEN, PINK = "#0072B2", "#D55E00", "#009E73", "#CC79A7"  # Okabe-Ito, colour-blind safe
+ESS_MIN = 10.0  # below this effective sample size a point is drawn with an open symbol
 _LINESTYLE = {False: "-", True: "--"}
 _MARKER = {False: "o", True: "s"}
 _MODE = {False: "shared", True: "staggered"}
+_OFFSET = {False: -0.1, True: 0.1}  # x offsets of shared and staggered points, so that their error bars do not overlap
 
 
-def _slice(table, name) -> pd.DataFrame:
-    """The rows of slice `name` for the classes summed, with the per-filter cadence and exposures as arrays."""
-    rows = table[(table["slice"] == name) & (table["sn_class"] == "all")].copy()
+def _class_name(sn_class) -> str:
+    return "all classes summed" if sn_class == "all" else f"SN {sn_class}"
+
+
+def _slice(table, name, sn_class) -> pd.DataFrame:
+    """The rows of slice `name` for `sn_class`, with the per-filter cadence and exposures as arrays."""
+    rows = table[(table["slice"] == name) & (table["sn_class"] == sn_class)].copy()
     rows["cadence"] = rows["cadence"].map(lambda c: np.asarray(c, dtype=float))
     rows["exposures"] = rows["exposures"].map(lambda e: np.asarray(e, dtype=float))
     return rows
 
 
-def _no_data(ax, name):
-    ax.text(0.5, 0.5, f"no data for the slice '{name}'", transform=ax.transAxes, ha="center", va="center",
-            color="0.4")
+def _no_data(ax, name, sn_class):
+    ax.text(0.5, 0.5, f"no data for the slice '{name}'\n({_class_name(sn_class)})", transform=ax.transAxes,
+            ha="center", va="center", color="0.4")
 
 
-def _errorbar(ax, x, y, yerr, **kwargs):
-    """Error bars with a finite-only error (NaN points are not drawn)."""
-    ax.errorbar(x, y, yerr=np.where(np.isfinite(yerr), yerr, 0.0), capsize=3, elinewidth=1.2, markersize=5, **kwargs)
+def _draw(ax, x, y, err, ess, *, color, marker="o", ls="-", label=None, gid=None):
+    """A line through the finite points of `y`, with error bars where `err` is finite and positive (a NaN
+    error draws no bar) and markers that are filled where the effective sample size `ess` is at least
+    ``ESS_MIN`` and open where it is below (or NaN). The line, the bars and the markers carry `gid`; an
+    empty line carries `label`, so that the legend shows the line with a filled marker."""
+    x, y, err, ess = (np.asarray(a, dtype=float) for a in (x, y, err, ess))
+    finite = np.isfinite(y)
+    x, y, err, ess = x[finite], y[finite], err[finite], ess[finite]
+    ax.plot(x, y, color=color, ls=ls, lw=1.2, gid=gid)
+    has_bar = np.isfinite(err) & (err > 0)
+    if has_bar.any():
+        bars = ax.errorbar(x[has_bar], y[has_bar], yerr=err[has_bar], fmt="none", ecolor=color, elinewidth=1.2,
+                           capsize=3)
+        bars.lines[2][0].set_gid(gid)
+    faces = np.array([to_rgba(color) if e >= ESS_MIN else to_rgba("white") for e in ess]).reshape(-1, 4)
+    ax.scatter(x, y, s=28, marker=marker, facecolors=faces, edgecolors=color, linewidths=1.2, zorder=3, gid=gid)
+    if label is not None:
+        ax.plot([], [], color=color, ls=ls, lw=1.2, marker=marker, markersize=5, label=label)
+
+
+def _top_of(y, err) -> float:
+    """The highest point an error bar reaches, 0 if there is none."""
+    y, err = np.asarray(y, dtype=float), np.asarray(err, dtype=float)
+    return float(np.nanmax(y + np.where(np.isfinite(err), err, 0.0), initial=0.0))
+
+
+def _note(fig, table, sn_class, *lines):
+    """Print under the figure the number of simulated systems and the reference strategy's effective
+    sample sizes for `sn_class`, what an open symbol means, and `lines`."""
+    rows = table[table["sn_class"] == sn_class]
+    systems = f"{int(rows['n_total'].iloc[0]):,} simulated systems" if len(rows) else "no rows in the table"
+    reference = rows[rows["label"] == REFERENCE.label()]
+    if len(reference):
+        r = reference.iloc[0]
+        ess = f"effective sample size {r['ess']:.1f} identified, {r['ess_before_peak']:.1f} before peak"
+    else:
+        ess = "not in the table"
+    text = [f"{_class_name(sn_class)}: {systems}; reference strategy {REFERENCE.label()}: {ess}.",
+            f"Open symbols: effective sample size below {ESS_MIN:g}, so the value and its error rest on a few systems.",
+            *lines]
+    fig.supxlabel("\n".join(text), fontsize=7, color="0.3")
 
 
 def _finish(fig, out_path):
     fig.savefig(out_path)
     plt.close(fig)
+    return fig
 
 
 def _mode_rows(rows, staggered):
     return rows[rows["staggered"] == staggered].sort_values("cadence", key=lambda c: c.map(lambda v: v[0]))
 
 
-def plot_common_cadence(table, out_path):
-    """Three panels against the common cadence, for the classes summed; shared and staggered as line styles."""
-    fig, axes = plt.subplots(3, 1, figsize=(7.5, 10), sharex=True, constrained_layout=True)
+def plot_common_cadence(table, out_path, sn_class="all"):
+    """Three panels against the common cadence for `sn_class`; shared and staggered as line styles,
+    offset slightly in x. Returns the (closed) figure."""
+    fig, axes = plt.subplots(3, 1, figsize=(7.5, 11), sharex=True, constrained_layout=True)
     top, middle, bottom = axes
-    series = (("identified", "rate", "yield_per_year", BLUE), ("identified before peak", "rate_before_peak",
-                                                              "yield_before_peak_per_year", ORANGE))
+    series = (("identified", "rate", "yield_per_year", "ess", BLUE),
+              ("identified before peak", "rate_before_peak", "yield_before_peak_per_year", "ess_before_peak", ORANGE))
 
-    cadence_only = _slice(table, "cadence_only")
+    cadence_only = _slice(table, "cadence_only", sn_class)
     if cadence_only.empty:
-        _no_data(top, "cadence_only")
+        _no_data(top, "cadence_only", sn_class)
     for staggered in (False, True):
         rows = _mode_rows(cadence_only, staggered)
         if rows.empty:
             continue
-        x = rows["cadence"].map(lambda c: c[0]).to_numpy()
-        for label, rate, _, color in series:
-            _errorbar(top, x, rows[rate].to_numpy(), rows[f"{rate}_se"].to_numpy(), color=color,
-                      ls=_LINESTYLE[staggered], marker=_MARKER[staggered], label=f"{label}, {_MODE[staggered]}")
+        x = rows["cadence"].map(lambda c: c[0]).to_numpy() + _OFFSET[staggered]
+        for label, rate, _, ess, color in series:
+            _draw(top, x, rows[rate], rows[f"{rate}_se"], rows[ess], color=color, ls=_LINESTYLE[staggered],
+                  marker=_MARKER[staggered], label=f"{label}, {_MODE[staggered]}", gid=f"{rate} {_MODE[staggered]}")
+    top.set_ylim(bottom=0)
     top.set_ylabel("identified lensed SNe\nper 1000 deg² per year\n(one exposure per visit)")
-    top.set_title("Effect of cadence alone")
+    top.set_title(f"{_class_name(sn_class)}: effect of cadence alone")
 
-    common = _slice(table, "common")
+    common = _slice(table, "common", sn_class)
     if common.empty:
-        _no_data(middle, "common")
-        _no_data(bottom, "common")
+        _no_data(middle, "common", sn_class)
+        _no_data(bottom, "common", sn_class)
     top_of_data = 0.0
     for staggered in (False, True):
         rows = _mode_rows(common, staggered)
         if rows.empty:
             continue
-        x = rows["cadence"].map(lambda c: c[0]).to_numpy()
-        scale = rows["area_deg2"].to_numpy() / 1000.0
-        for label, rate, yld, color in series:
-            y, err = rows[yld].to_numpy(), rows[f"{rate}_se"].to_numpy() * scale
-            _errorbar(middle, x, y, err, color=color, ls=_LINESTYLE[staggered], marker=_MARKER[staggered],
-                      label=f"{label}, {_MODE[staggered]}")
-            top_of_data = max(top_of_data, np.nanmax(y + np.where(np.isfinite(err), err, 0), initial=0.0))
-        q50, q16, q84 = (rows[f"dt_q{q}"].to_numpy() for q in (50, 16, 84))
-        bottom.fill_between(x, q16, q84, color="0.5" if not staggered else GREEN, alpha=0.2, lw=0)
-        bottom.plot(x, q50, color="k" if not staggered else GREEN, ls=_LINESTYLE[staggered],
-                    marker=_MARKER[staggered], markersize=5,
-                    label=f"median and 16-84% range, {_MODE[staggered]}")
+        mode = _MODE[staggered]
+        x = rows["cadence"].map(lambda c: c[0]).to_numpy() + _OFFSET[staggered]
+        for label, _, yld, ess, color in series:
+            _draw(middle, x, rows[yld], rows[f"{yld}_se"], rows[ess], color=color, ls=_LINESTYLE[staggered],
+                  marker=_MARKER[staggered], label=f"{label}, {mode}", gid=f"{yld} {mode}")
+            top_of_data = max(top_of_data, _top_of(rows[yld], rows[f"{yld}_se"]))
+        q16, q84 = rows["dt_q16"].to_numpy(dtype=float), rows["dt_q84"].to_numpy(dtype=float)
+        color = "k" if not staggered else GREEN
+        bottom.fill_between(x, q16, q84, color="0.5" if not staggered else GREEN, alpha=0.2, lw=0,
+                            label=f"16-84% range of the lead times, {mode}")
+        _draw(bottom, x, rows["dt_q50"], rows["dt_q50_se"], rows["ess"], color=color, ls=_LINESTYLE[staggered],
+              marker=_MARKER[staggered], label=f"median, with the error of the median, {mode}", gid=f"dt_q50 {mode}")
     shared = _mode_rows(common, False)  # the exposure factor and the area are the same when staggered
-    if top_of_data > 0:
-        middle.set_ylim(0, 1.4 * top_of_data)
+    middle.set_ylim(0, 1.4 * top_of_data if top_of_data > 0 else None)
     for _, row in shared.iterrows():
         middle.annotate(f"×{row['exposures'][0]:.2f} exposure\n{row['area_deg2']:.0f} deg²",
                         xy=(row["cadence"][0], 0.98), xycoords=("data", "axes fraction"),
                         ha="center", va="top", fontsize=7, color="0.25")
     bottom.set_xlim(0.4, 7.6)
     middle.set_ylabel("identified lensed SNe per year\n(whole survey, fixed telescope time)")
-    middle.set_title("Effect of cadence at fixed telescope time")
+    middle.set_title(f"{_class_name(sn_class)}: effect of cadence at fixed telescope time")
     bottom.axhline(0, color="0.7", lw=0.8)
     bottom.margins(y=0.25)
     bottom.set_ylabel("lead time before peak (days)\n(negative: identified after peak)")
@@ -118,101 +170,117 @@ def plot_common_cadence(table, out_path):
             fig.legend(handles, labels, loc="outside upper center", ncols=2, fontsize=8)
             break
     if bottom.get_legend_handles_labels()[0]:
-        bottom.legend(fontsize=8, loc="upper right")
-    _finish(fig, out_path)
+        bottom.legend(fontsize=7, loc="upper right")
+    _note(fig, table, sn_class, "Error bars: Monte Carlo errors.")
+    return _finish(fig, out_path)
 
 
-def plot_filter_importance(table, out_path):
-    """One panel per filter: yield before peak relative to the baseline against that filter's cadence."""
-    fig, axes = plt.subplots(1, 3, figsize=(12, 4.2), sharey=True, constrained_layout=True)
-    rows = _slice(table, "one_filter")
-    baseline_row = None
-    if not rows.empty:
-        is_baseline = rows["cadence"].map(lambda c: len(set(c)) == 1) & rows["exposures"].map(
-            lambda e: np.all(e == 1)) & (rows["cadence"].map(lambda c: c[0]) == 3)
-        baseline_row = rows[is_baseline].iloc[0] if is_baseline.any() else None
+def plot_filter_importance(table, out_path, sn_class="all"):
+    """One panel per filter: the yield before peak of `sn_class` relative to the reference strategy
+    against that filter's cadence, the other two filters as in the reference; shared rows only, with
+    the paired errors of the table. Returns the (closed) figure."""
+    fig, axes = plt.subplots(1, 3, figsize=(12, 4.8), sharey=True, constrained_layout=True)
+    rows = _slice(table, "one_filter", sn_class)
+    rows = rows[~rows["staggered"].astype(bool)]
+    reference_cadence = np.asarray(REFERENCE.cadence, dtype=float)
+    reference_exposures = np.asarray(REFERENCE.exposures, dtype=float)
     colors = dict(zip(EXPOSURES, (BLUE, ORANGE, GREEN, PINK)))
+    legend = {}
     for k, (ax, name) in enumerate(zip(axes, FILTERS)):
-        if baseline_row is None:
-            _no_data(ax, "one_filter")
-        else:
-            others = [j for j in range(3) if j != k]
-            same = rows["cadence"].map(lambda c: np.all(c[others] == baseline_row["cadence"][others])) & \
-                rows["exposures"].map(lambda e: np.all(e[others] == baseline_row["exposures"][others]))
-            mine = rows[same]
-            base = baseline_row["yield_before_peak_per_year"]
-            for n in EXPOSURES:
-                sel = mine[mine["exposures"].map(lambda e: e[k] == n)]
-                sel = sel.sort_values("cadence", key=lambda c: c.map(lambda v: v[k]))
-                x = sel["cadence"].map(lambda c: c[k]).to_numpy()
-                y = sel["yield_before_peak_per_year"].to_numpy()
-                ratio = y / base if base > 0 else np.where(np.isnan(y), np.nan, 0.0)
-                ax.plot(x, ratio, color=colors[n], marker="o", markersize=5,
-                        label=f"{n} exposure{'s' if n > 1 else ''}")
-            ax.axhline(1, color="0.6", lw=0.8, ls=":")
+        if rows.empty:
+            _no_data(ax, "one_filter", sn_class)
+        others = [j for j in range(3) if j != k]
+        mine = rows[rows["cadence"].map(lambda c: np.all(c[others] == reference_cadence[others]))
+                    & rows["exposures"].map(lambda e: np.all(e[others] == reference_exposures[others]))]
+        for n in EXPOSURES:
+            sel = mine[mine["exposures"].map(lambda e: e[k] == n)]
+            if sel.empty:  # an exposure count without rows adds nothing to the legend
+                continue
+            sel = sel.sort_values("cadence", key=lambda c: c.map(lambda v: v[k]))
+            # The ratio of the yields: the ratio of the rates per area times the ratio of the areas.
+            scale = sel["area_deg2"].to_numpy(dtype=float) / REFERENCE.area()
+            usable = sel["uses_budget"].to_numpy(dtype=bool)
+            y = np.where(usable, sel["rate_before_peak_rel"].to_numpy(dtype=float) * scale, np.nan)
+            err = sel["rate_before_peak_rel_se"].to_numpy(dtype=float) * scale
+            label = f"{n} exposure{'s' if n > 1 else ''}"
+            _draw(ax, sel["cadence"].map(lambda c: c[k]), y, err, sel["ess_before_peak"], color=colors[n],
+                  label=label, gid=f"{name} {n}")
+            legend.setdefault(n, label)
+        ax.axhline(1, color="0.6", lw=0.8, ls=":")
         ax.set_title(f"{name} band varied")
         ax.set_xlabel(f"cadence in the {name} band (nights)")
         ax.set_xticks(CADENCES)
         ax.set_xlim(0.4, 7.6)
-    handles, labels = axes[0].get_legend_handles_labels()
-    if handles:
-        fig.legend(handles, labels, loc="outside right center", fontsize=8, title="exposures\nin this filter",
-                   title_fontsize=8)
-    axes[0].set_ylabel("identified-before-peak yield\nrelative to the baseline")
-    fig.suptitle("Importance of each filter (other two filters at the baseline: 3 nights, 1 exposure)", fontsize=10)
-    _finish(fig, out_path)
+    axes[0].set_ylim(bottom=0)
+    handles = {label: handle for ax in axes for handle, label in zip(*ax.get_legend_handles_labels())}
+    if legend:
+        fig.legend([handles[legend[n]] for n in sorted(legend)], [legend[n] for n in sorted(legend)],
+                   loc="outside right center", fontsize=8, title="exposures\nin this filter", title_fontsize=8)
+    axes[0].set_ylabel("identified-before-peak yield\nrelative to the reference")
+    fig.suptitle(f"Importance of each filter: {_class_name(sn_class)} (other two filters as in the reference: "
+                 "3 nights, 1 exposure)", fontsize=10)
+    _note(fig, table, sn_class, "Error bars: paired errors of the ratio, from the systems both strategies share. "
+          "Points are missing where a strategy would leave more than 5% of the telescope time unused.")
+    return _finish(fig, out_path)
 
 
-def plot_area_depth(table, out_path):
-    """Yield per year and yield before peak against exposures per visit, one line per cadence."""
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharex=True, constrained_layout=True)
-    rows = _slice(table, "area_depth")
+def plot_area_depth(table, out_path, sn_class="all"):
+    """Yield per year and yield before peak of `sn_class` against exposures per visit, one line per
+    cadence, the cadences offset slightly in x. Returns the (closed) figure."""
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.9), sharex=True, constrained_layout=True)
+    rows = _slice(table, "area_depth", sn_class)
     if rows.empty:
         for ax in axes:
-            _no_data(ax, "area_depth")
+            _no_data(ax, "area_depth", sn_class)
     cadences = sorted({c[0] for c in rows["cadence"]})
     colors = dict(zip(cadences, (BLUE, ORANGE, GREEN, PINK)))
-    for ax, (rate, yld, title) in zip(axes, (("rate", "yield_per_year", "identified"),
-                                              ("rate_before_peak", "yield_before_peak_per_year",
-                                               "identified before peak"))):
+    offsets = {c: 2 * _OFFSET[True] * (i - (len(cadences) - 1) / 2) for i, c in enumerate(cadences)}
+    for ax, (yld, ess, ylabel) in zip(axes, (("yield_per_year", "ess", "lensed SNe identified per year"),
+                                             ("yield_before_peak_per_year", "ess_before_peak",
+                                              "lensed SNe identified before peak per year"))):
         top_of_data = 0.0
-        points = []  # (exposures, yield, area, colour) of every point, to place the area labels
         for c in cadences:
             sel = rows[rows["cadence"].map(lambda v: v[0] == c)].sort_values(
                 "exposures", key=lambda e: e.map(lambda v: v[0]))
-            x = sel["exposures"].map(lambda e: e[0]).to_numpy()
-            y = sel[yld].to_numpy()
-            err = sel[f"{rate}_se"].to_numpy() * sel["area_deg2"].to_numpy() / 1000.0
-            _errorbar(ax, x, y, err, color=colors[c], marker="o", label=f"cadence {c:.0f} nights")
-            top_of_data = max(top_of_data, np.nanmax(y + np.where(np.isfinite(err), err, 0), initial=0.0))
-            points += list(zip(x, y, sel["area_deg2"], [colors[c]] * len(x)))
-        for n in EXPOSURES:  # at each x the higher point's label goes above and right, the others' below and right
-            here = sorted((p for p in points if p[0] == n), key=lambda p: -p[1])
-            for rank, (xi, yi, area, color) in enumerate(here):
-                ax.annotate(f"{area:.0f} deg²", xy=(xi, yi), xytext=(7, 6 if rank == 0 else -12),
-                            textcoords="offset points", ha="left", fontsize=7, color=color)
-        if top_of_data > 0:
-            ax.set_ylim(0, 1.2 * top_of_data)
+            sel = sel[sel[yld].notna()]  # a missing yield gets neither a point nor a label
+            if sel.empty:
+                continue
+            x = sel["exposures"].map(lambda e: e[0]).to_numpy() + offsets[c]
+            y = sel[yld].to_numpy(dtype=float)
+            _draw(ax, x, y, sel[f"{yld}_se"], sel[ess], color=colors[c], label=f"cadence {c:.0f} nights",
+                  gid=f"{yld} {c:.0f}")
+            top_of_data = max(top_of_data, _top_of(y, sel[f"{yld}_se"]))
+            # Each label beside its point, on the side away from the other cadence, clear of the error bars.
+            left = offsets[c] < 0
+            for xi, yi, area in zip(x, y, sel["area_deg2"]):
+                ax.annotate(f"{area:.0f} deg²", xy=(xi, yi), xytext=(-6 if left else 6, -3 if left else 3),
+                            textcoords="offset points", ha="right" if left else "left", va="center", fontsize=7,
+                            color=colors[c])
+        ax.set_ylim(0, 1.2 * top_of_data if top_of_data > 0 else None)
         ax.set_xticks(EXPOSURES)
         ax.set_xlabel("exposures per visit (units of the standard exposure)")
-        ax.set_ylabel(f"{title} lensed SNe per year\n(whole survey)")
-        if rows.size:
+        ax.set_ylabel(ylabel)
+        if ax.get_legend_handles_labels()[0]:
             ax.legend(fontsize=8, loc="upper right")
-        ax.set_xlim(0.8, 4.9)
-    fig.suptitle("Area against depth at fixed telescope time (labels: survey area)", fontsize=10)
-    _finish(fig, out_path)
+        ax.set_xlim(0.3, 4.8)
+    fig.suptitle(f"Area against depth at fixed telescope time, whole survey: {_class_name(sn_class)} "
+                 "(labels: survey area)", fontsize=10)
+    _note(fig, table, sn_class, "Error bars: Monte Carlo errors.")
+    return _finish(fig, out_path)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--table", required=True, type=Path, help="strategy_table.parquet from the report")
     parser.add_argument("--out", required=True, type=Path, help="directory to write the figures into")
+    parser.add_argument("--sn-class", default="all", help="the class drawn, or 'all' for the classes summed (default)")
     args = parser.parse_args(argv)
     table = pd.read_parquet(args.table)
     args.out.mkdir(parents=True, exist_ok=True)
-    plot_common_cadence(table, args.out / "common_cadence.pdf")
-    plot_filter_importance(table, args.out / "filter_importance.pdf")
-    plot_area_depth(table, args.out / "area_depth.pdf")
+    suffix = "" if args.sn_class == "all" else f"_{args.sn_class}"
+    plot_common_cadence(table, args.out / f"common_cadence{suffix}.pdf", args.sn_class)
+    plot_filter_importance(table, args.out / f"filter_importance{suffix}.pdf", args.sn_class)
+    plot_area_depth(table, args.out / f"area_depth{suffix}.pdf", args.sn_class)
     print(args.out)
 
 
