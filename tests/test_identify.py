@@ -111,3 +111,20 @@ def test_empty_inputs_give_empty_or_unidentified_results():
 def test_spectroscopic_selection():
     assert eps_spec(np.array([19.5, 18.5, np.inf])) == pytest.approx([0.5, 0.98901, 0.0], abs=1e-5)
     assert Cuts() == Cuts(5.0, 5, 2, 5.0, -20.5, 4.5, 19.5)
+
+
+@pytest.mark.parametrize("span, identified", [(5 - 5e-7, True), (5 - 2e-6, False)])
+def test_the_span_is_compared_with_a_tolerance_of_a_microday(span, identified):
+    # g and r on nights 0 to 3, then g alone at `span` days after the first detection: the last epoch is
+    # the only one that can meet the span.
+    times = np.array([[n + 0.0, n + 0.02, n + 0.04] for n in range(4)] + [[span, span + 0.02, span + 0.04]])
+    flux = np.full((5, 3), np.nan)
+    flux[:4, :2] = BRIGHT
+    flux[4, 0] = BRIGHT
+    sigma = np.where(np.isfinite(flux), 100.0, np.nan)
+    t_id = identify_one(times, flux, sigma, MU)[0]
+    batch = identify_batch(times, flux[None], sigma[None], np.array([MU]))[0][0]
+    if identified:
+        assert t_id == batch == span
+    else:
+        assert np.isnan(t_id) and np.isnan(batch)

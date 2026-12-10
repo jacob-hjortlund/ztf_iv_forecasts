@@ -2,7 +2,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from ztf_iv_forecasts.conditions import (
+    AB_ZP_NJY,
+    DEPTH_5SIGMA,
+    FILTERS,
+    GAIN,
+    NIGHT_FRACTION,
+    SR_PER_1000_DEG2,
+    ZERO_POINT,
+)
 from ztf_iv_forecasts.cosmology import distmod
+from ztf_iv_forecasts.identify import identify_one
 from ztf_iv_forecasts.noise import mag_to_flux
 from ztf_iv_forecasts.rates import (
     ReducedSample,
@@ -12,7 +22,7 @@ from ztf_iv_forecasts.rates import (
     weighted_quantile_errors,
     weighted_quantile_se,
 )
-from ztf_iv_forecasts.strategies import Strategy
+from ztf_iv_forecasts.strategies import PHASE_PERIOD, Strategy
 
 SR = 0.3046174
 NIGHTLY = Strategy((1, 1, 1), (1, 1, 1), False)
@@ -245,3 +255,79 @@ def test_systems_are_evaluated_five_hundred_at_a_time_by_default():
     rate_spec = [evaluate_strategy(s, NIGHTLY, np.random.default_rng(1), n_realisations=1, **size).rate_spec
                  for size in ({}, {"chunk_size": 500}, {"chunk_size": 5000})]
     assert rate_spec[0] == rate_spec[1] != rate_spec[2]          # the chunks fix the order of the draws
+
+
+def _replay(sample, strategy, rng, n_realisations, mag_shift, chunk_size):
+    """evaluate_strategy written out again: the same draws, the plain reference identify_one per system and
+    realisation, the noise and the observing rule from their definitions, and textbook estimators."""
+    depth = np.array([DEPTH_5SIGMA[f] for f in FILTERS])
+    zero_point = np.array([ZERO_POINT[f] for f in FILTERS])
+    sky, per_electron = 10 ** (-0.4 * (depth - AB_ZP_NJY)) / 5.0, 10 ** (-0.4 * (zero_point - AB_ZP_NJY)) / GAIN
+    fraction = np.array([NIGHT_FRACTION[f] for f in FILTERS])
+    offsets = (0, 1, 2) if strategy.staggered else (0, 0, 0)
+    n_kept, n_nights = sample.flux.shape[:2]
+    identified, spectroscopic, before_peak = np.zeros(n_kept), np.zeros(n_kept), np.zeros(n_kept)
+    dt, dt_weight = [], []
+    for start in range(0, n_kept, chunk_size):
+        systems = range(start, min(start + chunk_size, n_kept))
+        for _ in range(n_realisations):
+            phase = rng.integers(0, PHASE_PERIOD, size=len(systems))
+            noise = rng.standard_normal((len(systems), n_nights, 3))
+            for j, i in enumerate(systems):
+                true = sample.flux[i].astype(float) * 10 ** (-0.4 * mag_shift)
+                sigma = np.sqrt((sky**2 + np.clip(true, 0, None) * per_electron) / np.asarray(strategy.exposures))
+                flux = true + sigma * noise[j]
+                nights = sample.night0[i] + np.arange(n_nights)
+                for k in range(3):
+                    unseen = (nights - phase[j] - offsets[k]) % strategy.cadence[k] != 0
+                    flux[unseen, k] = sigma[unseen, k] = np.nan
+                t_identify, m_peak = identify_one(nights[:, None] + fraction, flux, sigma, sample.distmod_lens[i])
+                if np.isfinite(t_identify):
+                    identified[i] += 1
+                    spectroscopic[i] += 1.0 / (1.0 + np.exp(4.5 * (m_peak - 19.5)))
+                    before_peak[i] += sample.t_peak[i] - t_identify > 0
+                    dt.append(sample.t_peak[i] - t_identify)
+                    dt_weight.append(sample.weight[i])
+    out, n = {}, sample.n_total
+    for name, count in (("rate", identified), ("rate_spec", spectroscopic), ("rate_before_peak", before_peak)):
+        x = _padded(sample.weight * count / n_realisations, n)
+        out[name], out[f"{name}_se"] = SR_PER_1000_DEG2 * x.mean(), SR_PER_1000_DEG2 * x.std(ddof=1) / np.sqrt(n)
+        out[name.replace("rate", "ess")] = x.sum() ** 2 / (x**2).sum()
+        area = strategy.area() / 1000 if strategy.is_kept() else np.nan
+        yield_name = name.replace("rate", "yield") + "_per_year"
+        out[yield_name], out[f"{yield_name}_se"] = out[name] * area, out[f"{name}_se"] * area
+    x = sample.weight * identified
+    out["n_identified"], out["top_share"] = int((identified > 0).sum()), x.max() / x.sum()
+    for q in (16, 50, 84):
+        out[f"dt_q{q}"] = np.quantile(dt, q / 100, weights=dt_weight, method="inverted_cdf")
+    out["partly"] = int(((identified > 0) & (identified < n_realisations)).sum())
+    return out
+
+
+def test_evaluate_strategy_agrees_with_a_brute_force_replay_on_the_reference_identification():
+    rng = np.random.default_rng(11)
+    rows = []
+    for i in range(40):                          # systems near the threshold, of every length, with gaps
+        n_nights, peak, peak_mag = int(rng.integers(8, 70)), rng.uniform(0.0, 40.0), rng.uniform(19.3, 21.0)
+        curves = {}
+        for f in FILTERS:
+            mags = peak_mag + rng.uniform(-0.2, 0.2) + 0.006 * (np.arange(n_nights) - peak) ** 2
+            flux = mag_to_flux(mags)
+            flux[rng.uniform(size=n_nights) < 0.15] = np.nan
+            curves[f"flux_{f}"] = flux.tolist()
+        rows.append({"sn_class": "Ia", "kept": True, "weight": rng.exponential(1.0),
+                     "night0": 60300 + int(rng.integers(0, 30)), **curves, "t_peak": 60300.0 + rng.uniform(5, 60),
+                     "z_lens": rng.uniform(0.2, 0.6)})
+    rows += [{"sn_class": "Ia", "kept": False, "weight": 1.0, "night0": -1, "flux_g": [], "flux_r": [], "flux_i": [],
+              "t_peak": 60310.0, "z_lens": 0.3}] * 25
+    sample = ReducedSample.from_frame(pd.DataFrame(rows))
+    for strategy, seed, n_realisations, shift, chunk in ((Strategy((3, 3, 3), (1, 1, 1), False), 1, 3, 0.0, 500),
+                                                         (Strategy((2, 3, 1), (1.5, 1, 2), True), 2, 2, 0.3, 16)):
+        got = evaluate_strategy(sample, strategy, np.random.default_rng(seed), n_realisations=n_realisations,
+                                mag_shift=shift, chunk_size=chunk)
+        want = _replay(sample, strategy, np.random.default_rng(seed), n_realisations, shift, chunk)
+        assert want["n_identified"] >= 10 and want["partly"] >= 2      # the case is not trivial
+        assert 0.05 < want["rate_spec"] / want["rate"] < 0.95
+        for name, value in want.items():
+            if name != "partly":
+                assert getattr(got, name) == pytest.approx(value, rel=1e-9, abs=1e-12), name
