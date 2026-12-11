@@ -25,8 +25,9 @@ generator (report._class_rng(seed, class)) that build_table gives it, and the ro
 built by the report's own functions (report._contributions, report._rows, report.COLUMNS) in the same
 order. Everything else, the argument checks, report_meta.json and the files written, is the report's
 own main(); report_meta.json gets one more key, "evaluated_with", and its num_jobs is the number of
-processes. This relies on those internal functions as they are at commit 79c07b3; compare a table with
-the threaded report's after changing them.
+processes. This relies on those internal functions as they are at commit 39f8549 (which added the
+columns of the spectroscopic before-peak rate); tests/test_process_report.py checks that this script
+gives the threaded report's table, exactly, so run it after changing them.
 
 Progress: every ZTF_IV_PROGRESS_INTERVAL seconds (default 60) it logs the share of the chunk
 evaluations done (each class's kept systems are processed in chunks of --chunk-size, once per
