@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# The report table of the four named slices (seed 1) from a directory of reduced tables, and its three figures
-# for the classes summed and for SN Ia.
+# The report table of the four named slices (seed 1) from a directory of reduced tables, and its figures for
+# the classes summed and for SN Ia: the three figures, and the spectroscopic set of the same three, in which
+# every rate includes the efficiency of spectroscopic follow-up (*_spec.pdf, *_spec_Ia.pdf; left out, with a
+# printed line, for a table from before the spectroscopic columns).
 # Usage: scripts/run_report.sh REDUCED_DIR OUTPUT_DIR [jobs=16]   (from any directory)
 # The number of realisations of each system's phase and noise is N_REALISATIONS (default 4). If
 # MIN_BRIGHTER_THAN_CUT is set, it is passed as --min-brighter-than-cut (the detections brighter than the

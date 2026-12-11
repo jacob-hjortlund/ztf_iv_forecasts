@@ -49,12 +49,12 @@ def _values(s, sn_class, scale):
 def _spectroscopic_values(s, rate, per_year, rel, slowest, scale):
     """The columns added with the spectroscopic before-peak rate, with values unlike those of the columns they
     stand in for in the spectroscopic figures: the effective sample size of the before-peak rate is below 10
-    for cadences above 1, and the errors are NaN elsewhere (the yield's at 6 nights, the ratio's at 4 nights
-    and the median's at 5 nights)."""
+    for cadences above 1, and some errors are NaN at other cadences than theirs (the yield's at 5 nights, the
+    ratio's at 4 nights and the median's at 5 nights)."""
     return {
         "rate_spec_before_peak": 0.35 * rate, "rate_spec_before_peak_se": 0.035 * rate,
         "ess_spec_before_peak": 3.0 if slowest > 1 else 11.0, "yield_spec_before_peak_per_year": 0.35 * rate * per_year,
-        "yield_spec_before_peak_per_year_se": np.nan if slowest == 6 else 0.035 * rate * per_year,
+        "yield_spec_before_peak_per_year_se": np.nan if slowest == 5 else 0.035 * rate * per_year,
         "dt_spec_q16": 0.5 if scale else np.nan, "dt_spec_q50": 2.0 + s.cadence[0] / 20 if scale else np.nan,
         "dt_spec_q84": 5.0 if scale else np.nan, "dt_spec_q16_se": 0.3,
         "dt_spec_q50_se": np.nan if s.cadence[0] == 5 else 0.45, "dt_spec_q84_se": 0.55,
@@ -89,11 +89,12 @@ def _rows(table, name, sn_class, staggered=False):
     return rows.sort_values("cadence", key=lambda c: c.map(lambda v: v[0]))
 
 
+@pytest.mark.parametrize("spectroscopic", [False, True])
 @pytest.mark.parametrize("scale", [1.0, 0.0])
-def test_each_figure_is_written(tmp_path, scale):
+def test_each_figure_is_written(tmp_path, scale, spectroscopic):
     table = _table(scale)
     for plot, name in ((plot_common_cadence, "a.pdf"), (plot_filter_importance, "b.pdf"), (plot_area_depth, "c.pdf")):
-        plot(table, tmp_path / name)
+        plot(table, tmp_path / name, spectroscopic=spectroscopic)
         assert (tmp_path / name).stat().st_size > 1000
 
 
@@ -107,13 +108,16 @@ def test_the_plots_accept_arrays_and_a_table_without_some_slices(tmp_path):
         assert (tmp_path / name).stat().st_size > 1000
 
 
-def test_the_command_writes_all_three_for_the_class_chosen(tmp_path):
+def test_the_command_writes_both_sets_for_the_class_chosen(tmp_path, capsys):
     _table(1.0).to_parquet(tmp_path / "strategy_table.parquet")
     main(["--table", str(tmp_path / "strategy_table.parquet"), "--out", str(tmp_path / "figs")])
     main(["--table", str(tmp_path / "strategy_table.parquet"), "--out", str(tmp_path / "figs"), "--sn-class", "Ia"])
     assert sorted(p.name for p in (tmp_path / "figs").iterdir()) == [
-        "area_depth.pdf", "area_depth_Ia.pdf", "common_cadence.pdf", "common_cadence_Ia.pdf",
-        "filter_importance.pdf", "filter_importance_Ia.pdf"]
+        "area_depth.pdf", "area_depth_Ia.pdf", "area_depth_spec.pdf", "area_depth_spec_Ia.pdf",
+        "common_cadence.pdf", "common_cadence_Ia.pdf", "common_cadence_spec.pdf", "common_cadence_spec_Ia.pdf",
+        "filter_importance.pdf", "filter_importance_Ia.pdf", "filter_importance_spec.pdf",
+        "filter_importance_spec_Ia.pdf"]
+    assert capsys.readouterr().out.splitlines() == [str(tmp_path / "figs")] * 2
 
 
 def test_the_cadence_figure_draws_the_values_of_the_class_chosen(tmp_path):
@@ -218,8 +222,9 @@ def _subsets():
 def test_every_figure_is_written_for_any_subset_of_slices(tmp_path, recwarn, name):
     table = _subsets()[name]
     for plot, file in ((plot_common_cadence, "a.pdf"), (plot_filter_importance, "b.pdf"), (plot_area_depth, "c.pdf")):
-        plot(table, tmp_path / file)
-        assert (tmp_path / file).stat().st_size > 1000
+        for spectroscopic in (False, True):
+            plot(table, tmp_path / file, spectroscopic=spectroscopic)
+            assert (tmp_path / file).stat().st_size > 1000
     assert [str(w.message) for w in recwarn] == []
 
 
@@ -227,3 +232,122 @@ def test_an_exposure_count_with_no_rows_adds_nothing_to_the_legend(tmp_path):
     fig = plot_filter_importance(_subsets()["one_filter_without_one_exposure_count"], tmp_path / "b.pdf")
     labels = [t.get_text() for t in fig.legends[0].get_texts()]
     assert labels == ["1 exposure", "2 exposures", "4 exposures"]
+
+
+# The shared y axis of the area figure, and the spectroscopic set of figures.
+
+# The columns of the spectroscopic set that a table from before the spectroscopic before-peak rate lacks.
+ADDED = [c for c in COLUMNS if c.startswith(("rate_spec_before_peak", "ess_spec_before_peak",
+                                              "yield_spec_before_peak", "dt_spec_", "rate_spec_rel"))]
+
+
+@pytest.mark.parametrize("spectroscopic", [False, True])
+def test_the_two_panels_of_the_area_figure_share_one_y_axis_with_tick_labels_on_both(tmp_path, spectroscopic):
+    table = _table()
+    fig = plot_area_depth(table, tmp_path / "c.pdf", spectroscopic=spectroscopic)
+    left, right = fig.axes[:2]
+    assert left.get_shared_y_axes().joined(left, right)
+    rows = table[(table["slice"] == "area_depth") & (table["sn_class"] == "all")]
+    spec = "_spec" if spectroscopic else ""
+    tops = [np.nanmax(rows[f"yield{spec}{part}_per_year"] + rows[f"yield{spec}{part}_per_year_se"].fillna(0.0))
+            for part in ("", "_before_peak")]
+    assert tops[0] > 1.2 * tops[1]                  # each panel's own limit would differ
+    assert left.get_ylim() == right.get_ylim() == pytest.approx((0.0, 1.2 * max(tops)))
+    labels = [[t.get_text() for t in ax.get_yticklabels()] for ax in (left, right)]
+    assert len(labels[0]) > 2 and all(labels[0]) and labels[1] == labels[0]
+
+
+def test_the_spectroscopic_cadence_figure_draws_the_spectroscopic_columns(tmp_path):
+    table = _table()
+    fig = plot_common_cadence(table, tmp_path / "a.pdf", sn_class="Ia", spectroscopic=True)
+    top, middle, bottom = fig.axes[:3]
+    for staggered, mode in ((False, "shared"), (True, "staggered")):
+        rows = _rows(table, "common", "Ia", staggered)
+        for column, ess in (("yield_spec_per_year", "ess_spec"),
+                            ("yield_spec_before_peak_per_year", "ess_spec_before_peak")):
+            x, y, is_open, bars = _series(middle, f"{column} {mode}")
+            np.testing.assert_allclose(y, rows[column])
+            np.testing.assert_array_equal(is_open, rows[ess] < 10)
+            has_error = rows[f"{column}_se"].notna().to_numpy()
+            np.testing.assert_allclose(bars[:, 0], x[has_error])
+            np.testing.assert_allclose(bars[:, 2] - bars[:, 1], 2 * rows[f"{column}_se"][has_error])
+        x, y, is_open, bars = _series(bottom, f"dt_spec_q50 {mode}")
+        np.testing.assert_allclose(y, rows["dt_spec_q50"])
+        np.testing.assert_array_equal(is_open, rows["ess_spec"] < 10)
+        has_error = rows["dt_spec_q50_se"].notna().to_numpy()
+        assert not has_error.all() and np.allclose(bars[:, 0], x[has_error])
+        np.testing.assert_allclose(bars[:, 2] - bars[:, 1], 2 * rows["dt_spec_q50_se"][has_error])
+        band, = [c for c in bottom.collections if c.get_gid() == f"dt_spec_q16 dt_spec_q84 {mode}"]
+        heights = band.get_paths()[0].vertices[:, 1]
+        assert (heights.min(), heights.max()) == pytest.approx((rows["dt_spec_q16"].min(), rows["dt_spec_q84"].max()))
+        for column in ("rate_spec", "rate_spec_before_peak"):
+            _, y, is_open, _ = _series(top, f"{column} {mode}")
+            only = _rows(table, "cadence_only", "Ia", staggered)
+            np.testing.assert_allclose(y, only[column])
+            np.testing.assert_array_equal(is_open, only["ess_spec" if column == "rate_spec" else "ess_spec_before_peak"]
+                                          < 10)
+    # Every title, axis label and legend says that the rates include the spectroscopic efficiency.
+    for ax in (top, middle, bottom):
+        assert "spectroscopic" in ax.get_ylabel()
+    assert "spectroscopic" in top.get_title() and "spectroscopic" in middle.get_title()
+    assert "spectroscopic efficiency" in fig.legends[0].get_title().get_text()
+    assert "spectroscopic sample" in bottom.get_legend().get_title().get_text()
+    note = fig.get_supxlabel()
+    assert "15.0 identified" in note and "3.0 before peak" in note      # the reference's two spectroscopic ones
+    assert "1 / (1 + exp(4.5 (m − 19.5)))" in note and "identify.Cuts" in note
+    current = plot_common_cadence(table, tmp_path / "b.pdf", sn_class="Ia")
+    assert "spectroscopic" not in current.axes[0].get_title() + current.get_supxlabel()
+
+
+def test_the_spectroscopic_filter_figure_draws_the_spectroscopic_ratio(tmp_path):
+    table = _table()
+    fig = plot_filter_importance(table, tmp_path / "b.pdf", sn_class="IIn", spectroscopic=True)
+    g_panel = fig.axes[0]
+    rows = table[(table["slice"] == "one_filter") & (table["sn_class"] == "IIn") & ~table["staggered"]]
+    mine = rows[rows["cadence"].map(lambda c: c[1:] == (3, 3))
+                & rows["exposures"].map(lambda e: e[0] == 1 and e[1:] == (1, 1))]
+    mine = mine.sort_values("cadence", key=lambda c: c.map(lambda v: v[0]))
+    x, y, is_open, bars = _series(g_panel, "g 1")
+    scale = mine["area_deg2"].to_numpy() / REFERENCE.area()
+    np.testing.assert_allclose(y, mine["rate_spec_before_peak_rel"] * scale)
+    np.testing.assert_array_equal(is_open, mine["ess_spec_before_peak"] < 10)
+    has_error = mine["rate_spec_before_peak_rel_se"].notna().to_numpy()
+    assert not has_error.all() and np.allclose(bars[:, 0], x[has_error])
+    np.testing.assert_allclose(bars[:, 2] - bars[:, 1], 2 * (mine["rate_spec_before_peak_rel_se"] * scale)[has_error])
+    assert "spectroscopic" in fig.get_suptitle() and "spectroscopic" in g_panel.get_ylabel()
+    note = fig.get_supxlabel()
+    assert "15.0 identified" in note and "3.0 before peak" in note and "1 / (1 + exp(4.5 (m − 19.5)))" in note
+
+
+def test_the_spectroscopic_area_figure_draws_the_spectroscopic_yields(tmp_path):
+    table = _table()
+    fig = plot_area_depth(table, tmp_path / "c.pdf", spectroscopic=True)
+    left, right = fig.axes[:2]
+    for ax, column, ess in ((left, "yield_spec_per_year", "ess_spec"),
+                            (right, "yield_spec_before_peak_per_year", "ess_spec_before_peak")):
+        assert "spectroscopic" in ax.get_ylabel()
+        for cadence in (2, 3):
+            rows = table[(table["slice"] == "area_depth") & (table["sn_class"] == "all")
+                         & table["cadence"].map(lambda c: c[0] == cadence)].sort_values(
+                "exposures", key=lambda e: e.map(lambda v: v[0]))
+            x, y, is_open, bars = _series(ax, f"{column} {cadence}")
+            np.testing.assert_allclose(y, rows[column])
+            np.testing.assert_array_equal(is_open, rows[ess] < 10)
+            np.testing.assert_allclose(bars[:, 2] - bars[:, 1], 2 * rows[f"{column}_se"])
+    assert "spectroscopic" in fig.get_suptitle()
+    assert "15.0 identified" in fig.get_supxlabel() and "3.0 before peak" in fig.get_supxlabel()
+
+
+def test_a_table_from_before_the_spectroscopic_columns_gives_the_current_figures_only(tmp_path, capsys):
+    old = _table(1.0).drop(columns=ADDED)
+    assert len(ADDED) == 15 and "rate_spec" in old.columns
+    old.to_parquet(tmp_path / "strategy_table.parquet")
+    for sn_class in ("all", "Ia"):
+        main(["--table", str(tmp_path / "strategy_table.parquet"), "--out", str(tmp_path / "figs"),
+              "--sn-class", sn_class])
+    assert sorted(p.name for p in (tmp_path / "figs").iterdir()) == [
+        "area_depth.pdf", "area_depth_Ia.pdf", "common_cadence.pdf", "common_cadence_Ia.pdf",
+        "filter_importance.pdf", "filter_importance_Ia.pdf"]
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 4 and lines[1] == lines[3] == str(tmp_path / "figs")
+    assert all("predates the spectroscopic columns" in line for line in lines[::2])

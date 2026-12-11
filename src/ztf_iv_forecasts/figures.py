@@ -2,16 +2,24 @@
 
 ``plot_common_cadence`` shows the effect of cadence, alone and at fixed telescope time;
 ``plot_filter_importance`` the yield before peak, relative to the reference strategy, when one filter's
-cadence and exposures change; ``plot_area_depth`` the trade between area and depth. Each names the class
-it draws in its title and prints under it the number of simulated systems and the effective sample size
-of the reference strategy for that class. Error bars are the table's Monte Carlo errors and are drawn
-only where the error is finite; a point whose effective sample size (of the quantity drawn) is below
-``ESS_MIN`` has an open symbol. A figure whose slice is absent from the table is still written, with a
-note saying so. Only numpy, pandas, matplotlib and the light modules are imported.
+cadence and exposures change; ``plot_area_depth`` the trade between area and depth, its two panels on one
+y axis. Each names the class it draws in its title and prints under it the number of simulated systems
+and the effective sample size of the reference strategy for that class. Error bars are the table's Monte
+Carlo errors and are drawn only where the error is finite; a point whose effective sample size (of the
+quantity drawn) is below ``ESS_MIN`` has an open symbol. A figure whose slice is absent from the table is
+still written, with a note saying so. Only numpy, pandas, matplotlib and the light modules are imported.
+
+Each figure can also be drawn as one of the spectroscopic set (``spectroscopic=True``): every rate,
+yield and ratio then includes the efficiency of spectroscopic follow-up and the lead times are those of
+the same sample, with the columns of ``SPECTROSCOPIC`` in place of the current ones; its titles, axis
+labels and legends say so, and its note gives the efficiency and the reference strategy's effective
+sample sizes of the two spectroscopic rates.
 
 Run as ``python -m ztf_iv_forecasts.figures``; it writes ``common_cadence.pdf``,
-``filter_importance.pdf`` and ``area_depth.pdf``, with ``_<class>`` before ``.pdf`` for a class other
-than ``all``.
+``filter_importance.pdf`` and ``area_depth.pdf`` and the spectroscopic set ``common_cadence_spec.pdf``,
+``filter_importance_spec.pdf`` and ``area_depth_spec.pdf``, with ``_<class>`` before ``.pdf`` for a class
+other than ``all`` (``area_depth_spec_Ia.pdf``). For a table from before the spectroscopic columns were
+added it writes the current three only, and prints a line saying so.
 """
 
 import argparse
@@ -26,6 +34,7 @@ import pandas as pd  # noqa: E402
 from matplotlib.colors import to_rgba  # noqa: E402
 
 from ztf_iv_forecasts.conditions import FILTERS  # noqa: E402
+from ztf_iv_forecasts.identify import Cuts  # noqa: E402
 from ztf_iv_forecasts.strategies import CADENCES, EXPOSURES, REFERENCE  # noqa: E402
 
 BLUE, ORANGE, GREEN, PINK = "#0072B2", "#D55E00", "#009E73", "#CC79A7"  # Okabe-Ito, colour-blind safe
@@ -34,10 +43,36 @@ _LINESTYLE = {False: "-", True: "--"}
 _MARKER = {False: "o", True: "s"}
 _MODE = {False: "shared", True: "staggered"}
 _OFFSET = {False: -0.1, True: 0.1}  # x offsets of shared and staggered points, so that their error bars do not overlap
+# The column the spectroscopic set draws in place of each column of the current figures (each error, ``_se``,
+# with its column): every rate includes the efficiency of spectroscopic follow-up, and the lead times are those
+# of the same sample.
+SPECTROSCOPIC = {
+    "rate": "rate_spec", "yield_per_year": "yield_spec_per_year", "ess": "ess_spec",
+    "rate_before_peak": "rate_spec_before_peak", "yield_before_peak_per_year": "yield_spec_before_peak_per_year",
+    "ess_before_peak": "ess_spec_before_peak",
+    "rate_before_peak_rel": "rate_spec_before_peak_rel",
+    "dt_q16": "dt_spec_q16", "dt_q50": "dt_spec_q50", "dt_q84": "dt_spec_q84",
+}
+_SPEC = "× spectroscopic efficiency"  # the words that mark a quantity of the spectroscopic set
 
 
 def _class_name(sn_class) -> str:
     return "all classes summed" if sn_class == "all" else f"SN {sn_class}"
+
+
+def _column(name, spectroscopic) -> str:
+    """The column drawn for `name`, a column of the current figures: its stand-in if `spectroscopic`."""
+    return SPECTROSCOPIC[name] if spectroscopic else name
+
+
+def _efficiency() -> list[str]:
+    """The lines of the note of a spectroscopic figure that give the efficiency of spectroscopic follow-up;
+    they follow the reference strategy's effective sample sizes."""
+    cuts = Cuts()
+    return ["in which, as in every quantity drawn in this figure, each identified system is weighted by its efficiency "
+            "of spectroscopic follow-up,",
+            f"1 / (1 + exp({cuts.spec_s:g} (m − {cuts.spec_m0:g}))) at its observed peak magnitude m (its brightest "
+            "detection), with the defaults of identify.Cuts."]
 
 
 def _slice(table, name, sn_class) -> pd.DataFrame:
@@ -79,18 +114,22 @@ def _top_of(y, err) -> float:
     return float(np.nanmax(y + np.where(np.isfinite(err), err, 0.0), initial=0.0))
 
 
-def _note(fig, table, sn_class, *lines):
+def _note(fig, table, sn_class, *lines, spectroscopic=False):
     """Print under the figure the number of simulated systems and the reference strategy's effective
-    sample sizes for `sn_class`, what an open symbol means, and `lines`."""
+    sample sizes for `sn_class`, what an open symbol means, and `lines`. For the spectroscopic set the
+    effective sample sizes are those of the two spectroscopic rates, and the efficiency is given."""
     rows = table[table["sn_class"] == sn_class]
     systems = f"{int(rows['n_total'].iloc[0]):,} simulated systems" if len(rows) else "no rows in the table"
     reference = rows[rows["label"] == REFERENCE.label()]
     if len(reference):
         r = reference.iloc[0]
-        ess = f"effective sample size {r['ess']:.1f} identified, {r['ess_before_peak']:.1f} before peak"
+        ess = (f"effective sample size {r[_column('ess', spectroscopic)]:.1f} identified, "
+               f"{r[_column('ess_before_peak', spectroscopic)]:.1f} before peak")
     else:
         ess = "not in the table"
-    text = [f"{_class_name(sn_class)}: {systems}; reference strategy {REFERENCE.label()}: {ess}.",
+    text = [f"{_class_name(sn_class)}: {systems}; reference strategy {REFERENCE.label()}: {ess}"
+            + ("," if spectroscopic else "."),
+            *(_efficiency() if spectroscopic else []),
             f"Open symbols: effective sample size below {ESS_MIN:g}, so the value and its error rest on a few systems.",
             *lines]
     fig.supxlabel("\n".join(text), fontsize=7, color="0.3")
@@ -106,13 +145,17 @@ def _mode_rows(rows, staggered):
     return rows[rows["staggered"] == staggered].sort_values("cadence", key=lambda c: c.map(lambda v: v[0]))
 
 
-def plot_common_cadence(table, out_path, sn_class="all"):
+def plot_common_cadence(table, out_path, sn_class="all", spectroscopic=False):
     """Three panels against the common cadence for `sn_class`; shared and staggered as line styles,
-    offset slightly in x. Returns the (closed) figure."""
+    offset slightly in x; the spectroscopic set if `spectroscopic`. Returns the (closed) figure."""
     fig, axes = plt.subplots(3, 1, figsize=(7.5, 11), sharex=True, constrained_layout=True)
     top, middle, bottom = axes
-    series = (("identified", "rate", "yield_per_year", "ess", BLUE),
-              ("identified before peak", "rate_before_peak", "yield_before_peak_per_year", "ess_before_peak", ORANGE))
+    series = [(label, *(_column(name, spectroscopic) for name in names), color)
+              for label, names, color in (("identified", ("rate", "yield_per_year", "ess"), BLUE),
+                                          ("identified before peak", ("rate_before_peak", "yield_before_peak_per_year",
+                                                                      "ess_before_peak"), ORANGE))]
+    q16, q50, q84, ess_q50 = (_column(name, spectroscopic) for name in ("dt_q16", "dt_q50", "dt_q84", "ess"))
+    spec = f"\n{_SPEC}" if spectroscopic else ""  # the line that an axis label of the spectroscopic set adds
 
     cadence_only = _slice(table, "cadence_only", sn_class)
     if cadence_only.empty:
@@ -126,8 +169,8 @@ def plot_common_cadence(table, out_path, sn_class="all"):
             _draw(top, x, rows[rate], rows[f"{rate}_se"], rows[ess], color=color, ls=_LINESTYLE[staggered],
                   marker=_MARKER[staggered], label=f"{label}, {_MODE[staggered]}", gid=f"{rate} {_MODE[staggered]}")
     top.set_ylim(bottom=0)
-    top.set_ylabel("identified lensed SNe\nper 1000 deg² per year\n(one exposure per visit)")
-    top.set_title(f"{_class_name(sn_class)}: effect of cadence alone")
+    top.set_ylabel(f"identified lensed SNe{spec}\nper 1000 deg² per year\n(one exposure per visit)")
+    top.set_title(f"{_class_name(sn_class)}: effect of cadence alone" + (f"\nrates {_SPEC}" if spectroscopic else ""))
 
     common = _slice(table, "common", sn_class)
     if common.empty:
@@ -144,12 +187,12 @@ def plot_common_cadence(table, out_path, sn_class="all"):
             _draw(middle, x, rows[yld], rows[f"{yld}_se"], rows[ess], color=color, ls=_LINESTYLE[staggered],
                   marker=_MARKER[staggered], label=f"{label}, {mode}", gid=f"{yld} {mode}")
             top_of_data = max(top_of_data, _top_of(rows[yld], rows[f"{yld}_se"]))
-        q16, q84 = rows["dt_q16"].to_numpy(dtype=float), rows["dt_q84"].to_numpy(dtype=float)
         color = "k" if not staggered else GREEN
-        bottom.fill_between(x, q16, q84, color="0.5" if not staggered else GREEN, alpha=0.2, lw=0,
-                            label=f"16-84% range of the lead times, {mode}")
-        _draw(bottom, x, rows["dt_q50"], rows["dt_q50_se"], rows["ess"], color=color, ls=_LINESTYLE[staggered],
-              marker=_MARKER[staggered], label=f"median, with the error of the median, {mode}", gid=f"dt_q50 {mode}")
+        bottom.fill_between(x, rows[q16].to_numpy(dtype=float), rows[q84].to_numpy(dtype=float),
+                            color="0.5" if not staggered else GREEN, alpha=0.2, lw=0,
+                            label=f"16-84% range of the lead times, {mode}", gid=f"{q16} {q84} {mode}")
+        _draw(bottom, x, rows[q50], rows[f"{q50}_se"], rows[ess_q50], color=color, ls=_LINESTYLE[staggered],
+              marker=_MARKER[staggered], label=f"median, with the error of the median, {mode}", gid=f"{q50} {mode}")
     shared = _mode_rows(common, False)  # the exposure factor and the area are the same when staggered
     middle.set_ylim(0, 1.4 * top_of_data if top_of_data > 0 else None)
     for _, row in shared.iterrows():
@@ -157,34 +200,39 @@ def plot_common_cadence(table, out_path, sn_class="all"):
                         xy=(row["cadence"][0], 0.98), xycoords=("data", "axes fraction"),
                         ha="center", va="top", fontsize=7, color="0.25")
     bottom.set_xlim(0.4, 7.6)
-    middle.set_ylabel("identified lensed SNe per year\n(whole survey, fixed telescope time)")
-    middle.set_title(f"{_class_name(sn_class)}: effect of cadence at fixed telescope time")
+    middle.set_ylabel(f"identified lensed SNe per year{spec}\n(whole survey, fixed telescope time)")
+    middle.set_title(f"{_class_name(sn_class)}: effect of cadence at fixed telescope time"
+                     + (f"\nyields {_SPEC}" if spectroscopic else ""))
     bottom.axhline(0, color="0.7", lw=0.8)
     bottom.margins(y=0.25)
-    bottom.set_ylabel("lead time before peak (days)\n(negative: identified after peak)")
+    bottom.set_ylabel("lead time before peak (days)\n" + ("of the spectroscopic sample\n" if spectroscopic else "")
+                      + "(negative: identified after peak)")
     bottom.set_xlabel("cadence (nights between visits, all filters)")
     bottom.set_xticks(CADENCES)
     for ax in (top, middle):  # one legend for the two upper panels, which draw the same lines
         handles, labels = ax.get_legend_handles_labels()
         if handles:
-            fig.legend(handles, labels, loc="outside upper center", ncols=2, fontsize=8)
+            fig.legend(handles, labels, loc="outside upper center", ncols=2, fontsize=8,
+                       title=f"rates and yields {_SPEC}" if spectroscopic else None, title_fontsize=8)
             break
     if bottom.get_legend_handles_labels()[0]:
-        bottom.legend(fontsize=7, loc="upper right")
-    _note(fig, table, sn_class, "Error bars: Monte Carlo errors.")
+        bottom.legend(fontsize=7, loc="upper right", title_fontsize=7,
+                      title="lead times of the spectroscopic sample" if spectroscopic else None)
+    _note(fig, table, sn_class, "Error bars: Monte Carlo errors.", spectroscopic=spectroscopic)
     return _finish(fig, out_path)
 
 
-def plot_filter_importance(table, out_path, sn_class="all"):
+def plot_filter_importance(table, out_path, sn_class="all", spectroscopic=False):
     """One panel per filter: the yield before peak of `sn_class` relative to the reference strategy
     against that filter's cadence, the other two filters as in the reference; shared rows only, with
-    the paired errors of the table. Returns the (closed) figure."""
+    the paired errors of the table; the spectroscopic set if `spectroscopic`. Returns the (closed) figure."""
     fig, axes = plt.subplots(1, 3, figsize=(12, 4.8), sharey=True, constrained_layout=True)
     rows = _slice(table, "one_filter", sn_class)
     rows = rows[~rows["staggered"].astype(bool)]
     reference_cadence = np.asarray(REFERENCE.cadence, dtype=float)
     reference_exposures = np.asarray(REFERENCE.exposures, dtype=float)
     colors = dict(zip(EXPOSURES, (BLUE, ORANGE, GREEN, PINK)))
+    rel, ess = _column("rate_before_peak_rel", spectroscopic), _column("ess_before_peak", spectroscopic)
     legend = {}
     for k, (ax, name) in enumerate(zip(axes, FILTERS)):
         if rows.empty:
@@ -200,11 +248,11 @@ def plot_filter_importance(table, out_path, sn_class="all"):
             # The ratio of the yields: the ratio of the rates per area times the ratio of the areas.
             scale = sel["area_deg2"].to_numpy(dtype=float) / REFERENCE.area()
             usable = sel["uses_budget"].to_numpy(dtype=bool)
-            y = np.where(usable, sel["rate_before_peak_rel"].to_numpy(dtype=float) * scale, np.nan)
-            err = sel["rate_before_peak_rel_se"].to_numpy(dtype=float) * scale
+            y = np.where(usable, sel[rel].to_numpy(dtype=float) * scale, np.nan)
+            err = sel[f"{rel}_se"].to_numpy(dtype=float) * scale
             label = f"{n} exposure{'s' if n > 1 else ''}"
-            _draw(ax, sel["cadence"].map(lambda c: c[k]), y, err, sel["ess_before_peak"], color=colors[n],
-                  label=label, gid=f"{name} {n}")
+            _draw(ax, sel["cadence"].map(lambda c: c[k]), y, err, sel[ess], color=colors[n], label=label,
+                  gid=f"{name} {n}")
             legend.setdefault(n, label)
         ax.axhline(1, color="0.6", lw=0.8, ls=":")
         ax.set_title(f"{name} band varied")
@@ -216,18 +264,23 @@ def plot_filter_importance(table, out_path, sn_class="all"):
     if legend:
         fig.legend([handles[legend[n]] for n in sorted(legend)], [legend[n] for n in sorted(legend)],
                    loc="outside right center", fontsize=8, title="exposures\nin this filter", title_fontsize=8)
-    axes[0].set_ylabel("identified-before-peak yield\nrelative to the reference")
-    fig.suptitle(f"Importance of each filter: {_class_name(sn_class)} (other two filters as in the reference: "
-                 "3 nights, 1 exposure)", fontsize=10)
+    axes[0].set_ylabel("identified-before-peak yield\n"
+                       + (f"{_SPEC},\n" if spectroscopic else "") + "relative to the reference")
+    fig.suptitle(f"Importance of each filter{f', yields {_SPEC}' if spectroscopic else ''}: "
+                 f"{_class_name(sn_class)} (other two filters as in the reference: 3 nights, 1 exposure)", fontsize=10)
     _note(fig, table, sn_class, "Error bars: paired errors of the ratio, from the systems both strategies share. "
-          "Points are missing where a strategy would leave more than 5% of the telescope time unused.")
+          "Points are missing where a strategy would leave more than 5% of the telescope time unused.",
+          spectroscopic=spectroscopic)
     return _finish(fig, out_path)
 
 
-def plot_area_depth(table, out_path, sn_class="all"):
+def plot_area_depth(table, out_path, sn_class="all", spectroscopic=False):
     """Yield per year and yield before peak of `sn_class` against exposures per visit, one line per
-    cadence, the cadences offset slightly in x. Returns the (closed) figure."""
+    cadence, the cadences offset slightly in x; the two panels share one y axis, from 0 to above the
+    highest error bar of either, and both keep their tick labels. The spectroscopic set if `spectroscopic`.
+    Returns the (closed) figure."""
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.9), sharex=True, constrained_layout=True)
+    axes[1].sharey(axes[0])  # unlike sharey=True in plt.subplots, this leaves the right panel its tick labels
     rows = _slice(table, "area_depth", sn_class)
     if rows.empty:
         for ax in axes:
@@ -235,10 +288,12 @@ def plot_area_depth(table, out_path, sn_class="all"):
     cadences = sorted({c[0] for c in rows["cadence"]})
     colors = dict(zip(cadences, (BLUE, ORANGE, GREEN, PINK)))
     offsets = {c: 2 * _OFFSET[True] * (i - (len(cadences) - 1) / 2) for i, c in enumerate(cadences)}
+    spec = f"\n{_SPEC}" if spectroscopic else ""
+    top_of_data = 0.0  # of both panels
     for ax, (yld, ess, ylabel) in zip(axes, (("yield_per_year", "ess", "lensed SNe identified per year"),
                                              ("yield_before_peak_per_year", "ess_before_peak",
                                               "lensed SNe identified before peak per year"))):
-        top_of_data = 0.0
+        yld, ess = _column(yld, spectroscopic), _column(ess, spectroscopic)
         for c in cadences:
             sel = rows[rows["cadence"].map(lambda v: v[0] == c)].sort_values(
                 "exposures", key=lambda e: e.map(lambda v: v[0]))
@@ -256,16 +311,17 @@ def plot_area_depth(table, out_path, sn_class="all"):
                 ax.annotate(f"{area:.0f} deg²", xy=(xi, yi), xytext=(-6 if left else 6, -3 if left else 3),
                             textcoords="offset points", ha="right" if left else "left", va="center", fontsize=7,
                             color=colors[c])
-        ax.set_ylim(0, 1.2 * top_of_data if top_of_data > 0 else None)
         ax.set_xticks(EXPOSURES)
         ax.set_xlabel("exposures per visit (units of the standard exposure)")
-        ax.set_ylabel(ylabel)
+        ax.set_ylabel(f"{ylabel}{spec}")
         if ax.get_legend_handles_labels()[0]:
             ax.legend(fontsize=8, loc="upper right")
         ax.set_xlim(0.3, 4.8)
-    fig.suptitle(f"Area against depth at fixed telescope time, whole survey: {_class_name(sn_class)} "
-                 "(labels: survey area)", fontsize=10)
-    _note(fig, table, sn_class, "Error bars: Monte Carlo errors.")
+    axes[0].set_ylim(0, 1.2 * top_of_data if top_of_data > 0 else None)  # one limit for both: the larger panel's
+    fig.suptitle(f"Area against depth at fixed telescope time, whole survey"
+                 f"{f', yields {_SPEC}' if spectroscopic else ''}: {_class_name(sn_class)} (labels: survey area)",
+                 fontsize=10)
+    _note(fig, table, sn_class, "Error bars: Monte Carlo errors.", spectroscopic=spectroscopic)
     return _finish(fig, out_path)
 
 
@@ -278,9 +334,16 @@ def main(argv=None):
     table = pd.read_parquet(args.table)
     args.out.mkdir(parents=True, exist_ok=True)
     suffix = "" if args.sn_class == "all" else f"_{args.sn_class}"
-    plot_common_cadence(table, args.out / f"common_cadence{suffix}.pdf", args.sn_class)
-    plot_filter_importance(table, args.out / f"filter_importance{suffix}.pdf", args.sn_class)
-    plot_area_depth(table, args.out / f"area_depth{suffix}.pdf", args.sn_class)
+    plots = {"common_cadence": plot_common_cadence, "filter_importance": plot_filter_importance,
+             "area_depth": plot_area_depth}
+    for name, plot in plots.items():
+        plot(table, args.out / f"{name}{suffix}.pdf", args.sn_class)
+    if set(SPECTROSCOPIC.values()) <= set(table.columns):
+        for name, plot in plots.items():
+            plot(table, args.out / f"{name}_spec{suffix}.pdf", args.sn_class, spectroscopic=True)
+    else:
+        print(f"{args.table} predates the spectroscopic columns: the spectroscopic set of figures "
+              f"({', '.join(f'{name}_spec{suffix}.pdf' for name in plots)}) is left out")
     print(args.out)
 
 
