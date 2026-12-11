@@ -16,7 +16,8 @@ N_TOTAL = {"all": 7000, "Ia": 4000, "IIn": 3000}
 def _values(s, sn_class, scale):
     """A row of every column of the report's table for strategy `s`, with values that depend on the strategy.
 
-    The effective sample size is below 10 for cadences above 3 (identified) and above 2 (before peak), and
+    The effective sample size is below 10 for cadences above 3 (identified), above 4 (spectroscopic) and above
+    2 (before peak), and
     some errors are NaN: the yield errors at 7 nights, the ratio errors at 5 nights and the error of the
     median lead time at 4 nights.
     """
@@ -30,7 +31,8 @@ def _values(s, sn_class, scale):
         "staggered": s.staggered, "area_deg2": s.area(), "budget_used": s.budget_used(), "uses_budget": s.is_kept(),
         "n_total": N_TOTAL[sn_class], "rate": rate, "rate_se": 0.1 * rate, "rate_spec": 0.8 * rate,
         "rate_spec_se": 0.08 * rate, "rate_before_peak": 0.5 * rate, "rate_before_peak_se": 0.05 * rate,
-        "ess": 5.0 if slowest > 3 else 20.0, "ess_spec": 15.0, "ess_before_peak": 4.0 if slowest > 2 else 12.0,
+        "ess": 5.0 if slowest > 3 else 20.0, "ess_spec": 6.0 if slowest > 4 else 15.0,
+        "ess_before_peak": 4.0 if slowest > 2 else 12.0,
         "n_identified": 40, "top_share": 0.3, "yield_per_year": rate * per_year,
         "yield_per_year_se": np.nan if slowest == 7 else 0.1 * rate * per_year,
         "yield_spec_per_year": 0.8 * rate * per_year, "yield_spec_per_year_se": 0.08 * rate * per_year,
@@ -40,6 +42,24 @@ def _values(s, sn_class, scale):
         "dt_q84": 6.0 if scale else np.nan, "dt_q16_se": 0.4, "dt_q50_se": np.nan if s.cadence[0] == 4 else 0.5,
         "dt_q84_se": 0.6, "rate_rel": rel, "rate_rel_se": 0.1 * rel,
         "rate_before_peak_rel": rel, "rate_before_peak_rel_se": np.nan if slowest == 5 else 0.1 * rel,
+        **_spectroscopic_values(s, rate, per_year, rel, slowest, scale),
+    }
+
+
+def _spectroscopic_values(s, rate, per_year, rel, slowest, scale):
+    """The columns added with the spectroscopic before-peak rate, with values unlike those of the columns they
+    stand in for in the spectroscopic figures: the effective sample size of the before-peak rate is below 10
+    for cadences above 1, and the errors are NaN elsewhere (the yield's at 6 nights, the ratio's at 4 nights
+    and the median's at 5 nights)."""
+    return {
+        "rate_spec_before_peak": 0.35 * rate, "rate_spec_before_peak_se": 0.035 * rate,
+        "ess_spec_before_peak": 3.0 if slowest > 1 else 11.0, "yield_spec_before_peak_per_year": 0.35 * rate * per_year,
+        "yield_spec_before_peak_per_year_se": np.nan if slowest == 6 else 0.035 * rate * per_year,
+        "dt_spec_q16": 0.5 if scale else np.nan, "dt_spec_q50": 2.0 + s.cadence[0] / 20 if scale else np.nan,
+        "dt_spec_q84": 5.0 if scale else np.nan, "dt_spec_q16_se": 0.3,
+        "dt_spec_q50_se": np.nan if s.cadence[0] == 5 else 0.45, "dt_spec_q84_se": 0.55,
+        "rate_spec_rel": 0.95 * rel, "rate_spec_rel_se": 0.12 * rel,
+        "rate_spec_before_peak_rel": 0.9 * rel, "rate_spec_before_peak_rel_se": np.nan if slowest == 4 else 0.08 * rel,
     }
 
 

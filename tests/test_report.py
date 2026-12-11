@@ -16,10 +16,11 @@ from ztf_iv_forecasts.rates import (
     SAMPLE_COLUMNS,
     ReducedSample,
     evaluate_strategy,
+    weighted_quantile,
     weighted_quantile_errors,
 )
 from ztf_iv_forecasts.reduced_io import load_reduced
-from ztf_iv_forecasts.report import build_table, load_samples, main
+from ztf_iv_forecasts.report import COLUMNS, build_table, load_samples, main
 from ztf_iv_forecasts.strategies import REFERENCE, Strategy, named_slices
 
 
@@ -111,9 +112,13 @@ def test_the_summed_row_combines_the_diagnostics_of_its_classes(noisy):
     table = build_table(samples, {"x": [strategy]}, seed=2).set_index("sn_class")
     ia, iin, both = (table.loc[c] for c in ("Ia", "IIn", "all"))
     assert both.notna().all()                                       # every column of the summed row is set
-    for rate, ess in (("rate", "ess"), ("rate_spec", "ess_spec"), ("rate_before_peak", "ess_before_peak")):
+    for rate, ess in (("rate", "ess"), ("rate_spec", "ess_spec"), ("rate_before_peak", "ess_before_peak"),
+                      ("rate_spec_before_peak", "ess_spec_before_peak")):
         r, e = np.array([ia[rate], iin[rate]]), np.array([ia[ess], iin[ess]])
         assert both[ess] == pytest.approx(r.sum() ** 2 / (r**2 / e).sum())
+        assert both[rate] == pytest.approx(r.sum())
+        assert both[f"{rate}_se"] == pytest.approx(np.hypot(ia[f"{rate}_se"], iin[f"{rate}_se"]))
+    assert 0.0 < both["rate_spec_before_peak"] < min(both["rate_spec"], both["rate_before_peak"])
     # The Kish value of the sum over every system of both classes, each weighted by its contribution.
     contributions = []
     for sn_class in ("IIn", "Ia"):
@@ -123,7 +128,9 @@ def test_the_summed_row_combines_the_diagnostics_of_its_classes(noisy):
     assert both["ess"] == pytest.approx(x.sum() ** 2 / (x**2).sum())
     assert both["n_identified"] == ia["n_identified"] + iin["n_identified"] == (x > 0).sum()
     assert both["top_share"] == pytest.approx(x.max() / x.sum())
-    for name in ("yield_per_year", "yield_spec_per_year", "yield_before_peak_per_year"):
+    for name in ("yield_per_year", "yield_spec_per_year", "yield_before_peak_per_year",
+                 "yield_spec_before_peak_per_year"):
+        assert both[name] == pytest.approx(ia[name] + iin[name])
         assert both[f"{name}_se"] == pytest.approx(np.hypot(ia[f"{name}_se"], iin[f"{name}_se"]))
 
 
@@ -136,17 +143,27 @@ def test_the_summed_row_bootstraps_with_its_documented_generator(noisy):
     values = np.concatenate([r.dt_values for r in results])
     weights = np.concatenate([r.dt_weights for r in results])
     groups = np.concatenate([results[0].dt_groups, results[1].dt_groups + len(samples["IIn"].weight)])
-    expected = weighted_quantile_errors(values, weights, DT_QUANTILES, np.random.default_rng([6, len(SN_CLASSES)]),
-                                        groups=groups)
+    rng = np.random.default_rng([6, len(SN_CLASSES)])
+    expected = weighted_quantile_errors(values, weights, DT_QUANTILES, rng, groups=groups)
     np.testing.assert_array_equal(table.loc["all", ["dt_q16_se", "dt_q50_se", "dt_q84_se"]].to_numpy(float), expected)
+    # The spectroscopic sample's lead times, pooled in the same way, and their bootstrap after the one above.
+    spec_weights = np.concatenate([r.dt_weights * r.dt_eps for r in results])
+    spec = weighted_quantile_errors(values, spec_weights, DT_QUANTILES, rng, groups=groups)
+    np.testing.assert_array_equal(table.loc["all", ["dt_spec_q16_se", "dt_spec_q50_se", "dt_spec_q84_se"]]
+                                  .to_numpy(float), spec)
+    assert np.isfinite(spec).all() and not np.array_equal(spec, expected)
+    for q, name in zip(DT_QUANTILES, ("dt_spec_q16", "dt_spec_q50", "dt_spec_q84")):
+        assert table.loc["all", name] == weighted_quantile(values, spec_weights, q)
     ungrouped = weighted_quantile_errors(values, weights, DT_QUANTILES, np.random.default_rng([6, len(SN_CLASSES)]))
     assert not np.array_equal(expected, ungrouped)
 
 
-def _per_system(result, n_total, n_kept, before_peak=False):
-    """Each of the class's n_total systems' weight times its probability, from a result's lead-time arrays."""
+def _per_system(result, n_total, n_kept, before_peak=False, spectroscopic=False):
+    """Each of the class's n_total systems' weight times its probability, from a result's lead-time arrays; with
+    `spectroscopic`, each entry weighted by its efficiency of spectroscopic follow-up too."""
     sel = result.dt_values > 0 if before_peak else np.ones(len(result.dt_values), dtype=bool)
-    x = np.bincount(result.dt_groups[sel], weights=result.dt_weights[sel] * n_total, minlength=n_kept)
+    eps = result.dt_eps if spectroscopic else np.ones(len(result.dt_values))
+    x = np.bincount(result.dt_groups[sel], weights=(result.dt_weights * eps)[sel] * n_total, minlength=n_kept)
     return np.concatenate([x, np.zeros(n_total - n_kept)])
 
 
@@ -162,26 +179,30 @@ def test_every_row_has_its_ratio_to_the_reference_strategy_with_a_paired_error(n
     strategy = Strategy((2, 2, 2), (1, 1, 1), True)
     table = build_table(samples, {"x": [strategy]}, seed=8)
     assert REFERENCE.label() not in set(table["label"])            # evaluated for the ratios only
+    ratios = {(False, False): "rate_rel", (True, False): "rate_before_peak_rel", (False, True): "rate_spec_rel",
+              (True, True): "rate_spec_before_peak_rel"}       # (before peak, spectroscopic): the ratio's column
     xs, ys = {}, {}
     for sn_class in ("IIn", "Ia"):
         s, rng_of = samples[sn_class], lambda: np.random.default_rng([8, SN_CLASSES.index(sn_class)])
         row, ref = evaluate_strategy(s, strategy, rng_of()), evaluate_strategy(s, REFERENCE, rng_of())
-        for before_peak in (False, True):
-            xs[sn_class, before_peak] = _per_system(row, s.n_total, len(s.weight), before_peak)
-            ys[sn_class, before_peak] = _per_system(ref, s.n_total, len(s.weight), before_peak)
+        for key in ratios:
+            xs[sn_class, key] = _per_system(row, s.n_total, len(s.weight), *key)
+            ys[sn_class, key] = _per_system(ref, s.n_total, len(s.weight), *key)
     rows = _rows_of(table, strategy, "Ia").iloc[0], _rows_of(table, strategy, "all").iloc[0]
     for classes, row in ((("Ia",), rows[0]), (("IIn", "Ia"), rows[1])):
-        for before_peak, name in ((False, "rate_rel"), (True, "rate_before_peak_rel")):
-            expected = _brute_ratio([xs[c, before_peak] for c in classes], [ys[c, before_peak] for c in classes])
+        for key, name in ratios.items():
+            expected = _brute_ratio([xs[c, key] for c in classes], [ys[c, key] for c in classes])
             assert (row[name], row[f"{name}_se"]) == pytest.approx(expected, rel=1e-9)
             assert 0.0 < row[f"{name}_se"] < row[name]
+    assert len({rows[1][name] for name in ratios.values()}) == 4                 # four different ratios
     with_reference = build_table(samples, {"x": [strategy, REFERENCE]}, seed=8)
-    cols = ["rate_rel", "rate_rel_se", "rate_before_peak_rel", "rate_before_peak_rel_se"]
+    cols = [column for name in ratios.values() for column in (name, f"{name}_se")]
     pd.testing.assert_frame_equal(_rows_of(with_reference, strategy, "all")[cols],
                                   _rows_of(table, strategy, "all")[cols])
     reference_rows = with_reference[with_reference["label"] == REFERENCE.label()]
-    assert (reference_rows[["rate_rel", "rate_before_peak_rel"]] == 1.0).all().all()
-    assert (reference_rows[["rate_rel_se", "rate_before_peak_rel_se"]] == 0.0).all().all()
+    assert len(reference_rows) == 3
+    assert (reference_rows[list(ratios.values())] == 1.0).all().all()
+    assert (reference_rows[[f"{name}_se" for name in ratios.values()]] == 0.0).all().all()
 
 
 def test_the_paired_error_of_a_ratio_is_far_below_the_quadrature_of_the_two_errors(noisy):
@@ -204,8 +225,9 @@ def test_a_reference_that_identifies_nothing_gives_no_ratio(tmp_path):
     table = build_table({"Ia": ReducedSample.from_frame(pd.DataFrame(rows))}, SLICES, seed=1)
     nightly = _rows_of(table, SLICES["test"][0], "all").iloc[0]
     assert nightly["rate"] > 0.0
-    assert np.isnan(nightly[["rate_rel", "rate_rel_se", "rate_before_peak_rel", "rate_before_peak_rel_se"]]
-                    .to_numpy(float)).all()
+    assert np.isnan(nightly[["rate_rel", "rate_rel_se", "rate_before_peak_rel", "rate_before_peak_rel_se",
+                             "rate_spec_rel", "rate_spec_rel_se", "rate_spec_before_peak_rel",
+                             "rate_spec_before_peak_rel_se"]].to_numpy(float)).all()
 
 
 def test_a_class_outside_the_known_classes_is_refused(tmp_path):
@@ -278,7 +300,8 @@ def test_a_class_brightness_shift_is_applied(reduced):
     assert (table["rate"] == 0.0).all()
     # No class has a positive rate: the summed row has no effective sample size and no largest share.
     summed = table[table["sn_class"] == "all"].iloc[0]
-    assert np.isnan(summed[["ess", "ess_spec", "ess_before_peak", "top_share"]].to_numpy(float)).all()
+    assert np.isnan(summed[["ess", "ess_spec", "ess_before_peak", "ess_spec_before_peak", "top_share"]]
+                    .to_numpy(float)).all()
     assert summed["n_identified"] == 0
 
 
@@ -353,13 +376,16 @@ def test_each_class_row_is_evaluate_strategy_with_its_documented_generator(reduc
     expected = evaluate_strategy(samples["Ia"], strategy, np.random.default_rng([5, SN_CLASSES.index("Ia")]))
     row = table[(table["label"] == strategy.label()) & (table["sn_class"] == "Ia")].iloc[0]
     cols = ["rate", "rate_before_peak", "ess", "ess_spec", "ess_before_peak", "n_identified", "top_share",
-            "yield_per_year_se", "dt_q16", "dt_q50", "dt_q84", "dt_q16_se", "dt_q50_se", "dt_q84_se"]
+            "yield_per_year_se", "dt_q16", "dt_q50", "dt_q84", "dt_q16_se", "dt_q50_se", "dt_q84_se",
+            "rate_spec_before_peak", "rate_spec_before_peak_se", "ess_spec_before_peak",
+            "yield_spec_before_peak_per_year", "yield_spec_before_peak_per_year_se", "dt_spec_q16", "dt_spec_q50",
+            "dt_spec_q84", "dt_spec_q16_se", "dt_spec_q50_se", "dt_spec_q84_se"]
     np.testing.assert_array_equal(row[cols].to_numpy(dtype=float), [getattr(expected, c) for c in cols])
 
 
 def test_the_table_keeps_cadence_and_exposures_and_drops_the_lead_time_arrays(reduced):
     table = build_table(load_samples(reduced), {"test": SLICES["test"][1:]}, seed=1)
-    assert {"dt_values", "dt_weights", "dt_groups"}.isdisjoint(table.columns)
+    assert {"dt_values", "dt_weights", "dt_groups", "dt_eps"}.isdisjoint(table.columns)
     assert all(tuple(c) == (3, 3, 3) for c in table["cadence"])
     assert all(tuple(e) == (1, 1, 1) for e in table["exposures"])
 
@@ -733,3 +759,18 @@ def test_a_bounded_class_is_refused_when_the_magnitude_requirement_is_switched_o
         main(["--reduced", str(reduced), "--out", str(tmp_path / value), *BASE, "--min-brighter-than-cut", value])
         checks = json.loads((tmp_path / value / "report_meta.json").read_text())["mu_bound_checks"]["Ia"]
         assert checks["min_brighter_than_cut"] == int(value)
+
+
+# The columns of the spectroscopic before-peak rate.
+
+# The columns added with the spectroscopic before-peak rate, in their order; they follow every column the table had.
+ADDED = ["rate_spec_before_peak", "rate_spec_before_peak_se", "ess_spec_before_peak", "yield_spec_before_peak_per_year",
+         "yield_spec_before_peak_per_year_se", "dt_spec_q16", "dt_spec_q50", "dt_spec_q84", "dt_spec_q16_se",
+         "dt_spec_q50_se", "dt_spec_q84_se", "rate_spec_rel", "rate_spec_rel_se", "rate_spec_before_peak_rel",
+         "rate_spec_before_peak_rel_se"]
+
+
+def test_the_columns_added_with_the_spectroscopic_before_peak_rate_follow_the_columns_the_table_had(reduced):
+    recorded = json.loads((Path(__file__).parent / "data" / "table_6d29f97.json").read_text())["columns"]
+    assert COLUMNS == recorded + ADDED
+    assert list(build_table(load_samples(reduced), SLICES, seed=1).columns) == COLUMNS

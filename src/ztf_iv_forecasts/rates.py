@@ -5,7 +5,9 @@ nightly light curves of its kept systems, and the number of all its systems. ``e
 places each kept system at random in the strategy's cycle, adds noise, keeps the nights the strategy
 observes and finds when the system is identified. The weighted outcomes give rates per 1000 deg^2
 per year with their Monte Carlo errors, yields per year over the strategy's area and the distribution
-of the lead time Δt_disc = t_peak - t_identify (days, positive when identified before the peak).
+of the lead time Δt_disc = t_peak - t_identify (days, positive when identified before the peak), also
+for the spectroscopic sample, in which every identified system is weighted by its efficiency of
+spectroscopic follow-up.
 ``paired_ratio`` compares two strategies' rates estimated on the same systems.
 
 Only numpy and the light modules are imported, so the post-processing can run without the
@@ -197,6 +199,14 @@ class StrategyResult:
     giving each entry's system, as its index among the sample's kept systems. ``dt_q16``, ``dt_q50``
     and ``dt_q84`` are the weighted quantiles of Δt_disc, with errors from a bootstrap over systems
     (NaN when fewer than two systems are identified).
+
+    The spectroscopic sample weights every identified system and realisation by its efficiency of
+    spectroscopic follow-up, ``dt_eps`` (``identify.eps_spec`` of its observed peak magnitude, one per
+    entry of ``dt_values``). ``rate_spec_before_peak`` is the rate of the systems identified before peak,
+    each so weighted, with its error, its effective sample size ``ess_spec_before_peak`` and its yield
+    ``yield_spec_before_peak_per_year``; ``dt_spec_q16``, ``dt_spec_q50`` and ``dt_spec_q84`` are the
+    quantiles of Δt_disc with the weights ``dt_weights * dt_eps``, with errors from a bootstrap over
+    systems drawn after that of ``dt_q16`` to ``dt_q84``.
     """
 
     sn_class: str
@@ -231,9 +241,22 @@ class StrategyResult:
     dt_q16_se: float
     dt_q50_se: float
     dt_q84_se: float
+    # Added with the spectroscopic before-peak rate; the report's table puts their columns after all the others.
+    rate_spec_before_peak: float
+    rate_spec_before_peak_se: float
+    ess_spec_before_peak: float
+    yield_spec_before_peak_per_year: float
+    yield_spec_before_peak_per_year_se: float
+    dt_spec_q16: float
+    dt_spec_q50: float
+    dt_spec_q84: float
+    dt_spec_q16_se: float
+    dt_spec_q50_se: float
+    dt_spec_q84_se: float
     dt_values: np.ndarray
     dt_weights: np.ndarray
     dt_groups: np.ndarray
+    dt_eps: np.ndarray
 
 
 def _rate(weight, p, n_total) -> tuple[float, float, float]:
@@ -286,7 +309,8 @@ def evaluate_strategy(
     identified = np.zeros(n_kept)
     spectroscopic = np.zeros(n_kept)
     before_peak = np.zeros(n_kept)
-    dt_values, dt_weights, dt_groups = [], [], []
+    spec_before_peak = np.zeros(n_kept)
+    dt_values, dt_weights, dt_groups, dt_eps = [], [], [], []
     for start in range(0, n_kept, chunk_size):
         chunk = slice(start, min(start + chunk_size, n_kept))
         true_flux = np.multiply(sample.flux[chunk], brightness, dtype=float)
@@ -305,17 +329,22 @@ def evaluate_strategy(
             )
             hit = np.isfinite(t_identify)
             dt = sample.t_peak[chunk] - t_identify  # NaN where not identified, which is never > 0
+            eps = eps_spec(m_peak_obs, cuts)
             identified[chunk] += hit
-            spectroscopic[chunk] += np.where(hit, eps_spec(m_peak_obs, cuts), 0.0)
+            spectroscopic[chunk] += np.where(hit, eps, 0.0)
             before_peak[chunk] += dt > 0
+            spec_before_peak[chunk] += np.where(dt > 0, eps, 0.0)
             dt_values.append(dt[hit])
             dt_weights.append(sample.weight[chunk][hit])
             dt_groups.append(np.arange(chunk.start, chunk.stop)[hit])
+            dt_eps.append(eps[hit])
 
     n_total = sample.n_total
     rate, rate_se, ess = _rate(sample.weight, identified / n_realisations, n_total)
     rate_spec, rate_spec_se, ess_spec = _rate(sample.weight, spectroscopic / n_realisations, n_total)
     rate_before_peak, rate_before_peak_se, ess_before_peak = _rate(sample.weight, before_peak / n_realisations, n_total)
+    rate_spec_before_peak, rate_spec_before_peak_se, ess_spec_before_peak = _rate(
+        sample.weight, spec_before_peak / n_realisations, n_total)
     per_system = sample.weight * identified
     top_share = float(per_system.max() / per_system.sum()) if per_system.sum() > 0 else math.nan
     uses_budget = bool(strategy.is_kept())
@@ -324,9 +353,14 @@ def evaluate_strategy(
     dt_values = np.concatenate(dt_values) if dt_values else np.empty(0)
     dt_weights = np.concatenate(dt_weights) / (n_total * n_realisations) if dt_weights else np.empty(0)
     dt_groups = np.concatenate(dt_groups) if dt_groups else np.empty(0, dtype=np.int64)
+    dt_eps = np.concatenate(dt_eps) if dt_eps else np.empty(0)
     dt_q = [weighted_quantile(dt_values, dt_weights, q) for q in DT_QUANTILES]
     # The systems are the independent units: their realisations are resampled together.
     dt_q_se = weighted_quantile_errors(dt_values, dt_weights, DT_QUANTILES, rng, groups=dt_groups)
+    # The spectroscopic sample's, drawn after those above so that they keep the draws they had before it existed.
+    spec_weights = dt_weights * dt_eps
+    dt_spec_q = [weighted_quantile(dt_values, spec_weights, q) for q in DT_QUANTILES]
+    dt_spec_q_se = weighted_quantile_errors(dt_values, spec_weights, DT_QUANTILES, rng, groups=dt_groups)
 
     return StrategyResult(
         sn_class=sample.sn_class,
@@ -361,7 +395,19 @@ def evaluate_strategy(
         dt_q16_se=dt_q_se[0],
         dt_q50_se=dt_q_se[1],
         dt_q84_se=dt_q_se[2],
+        rate_spec_before_peak=rate_spec_before_peak,
+        rate_spec_before_peak_se=rate_spec_before_peak_se,
+        ess_spec_before_peak=ess_spec_before_peak,
+        yield_spec_before_peak_per_year=rate_spec_before_peak * area_1000_deg2,
+        yield_spec_before_peak_per_year_se=rate_spec_before_peak_se * area_1000_deg2,
+        dt_spec_q16=dt_spec_q[0],
+        dt_spec_q50=dt_spec_q[1],
+        dt_spec_q84=dt_spec_q[2],
+        dt_spec_q16_se=dt_spec_q_se[0],
+        dt_spec_q50_se=dt_spec_q_se[1],
+        dt_spec_q84_se=dt_spec_q_se[2],
         dt_values=dt_values,
         dt_weights=dt_weights,
         dt_groups=dt_groups,
+        dt_eps=dt_eps,
     )

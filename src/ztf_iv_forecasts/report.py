@@ -5,12 +5,28 @@ the classes summed.
 ``reduce.py``) into one ``ReducedSample`` per class, with all the rows of all its seeds.
 ``build_table`` evaluates each distinct strategy once per class with ``evaluate_strategy``, every
 strategy of a class with the same random stream, and gives one row per slice, strategy and class: the
-slice's name, every field of ``StrategyResult`` except its three Δt_disc arrays, and the ratios of the
-identification and before-peak rates to those of the reference strategy (``strategies.REFERENCE``)
-with their paired errors. Each strategy also gets a row with ``sn_class == "all"``: its rates and
-yields are the sums over the classes and their errors the roots of the summed squares, its effective
-sample sizes are those of the sum, and its Δt_disc quantiles and their bootstrap errors come from the
-Δt_disc values of all the classes together, resampled by system.
+slice's name, every field of ``StrategyResult`` except its four arrays of Δt_disc entries, and the
+ratios of the identification, before-peak, spectroscopic and spectroscopic before-peak rates to those
+of the reference strategy (``strategies.REFERENCE``) with their paired errors. Each strategy also gets
+a row with ``sn_class == "all"``: its rates and yields are the sums over the classes and their errors
+the roots of the summed squares, its effective sample sizes are those of the sum, and its Δt_disc
+quantiles (of every identified system, and of the spectroscopic sample) and their bootstrap errors come
+from the Δt_disc values of all the classes together, resampled by system.
+
+The columns (``COLUMNS``), in order: ``slice``; the class, the strategy (``label``, ``cadence``,
+``exposures``, ``staggered``, ``area_deg2``, ``budget_used``, ``uses_budget``) and ``n_total``; the
+identification, spectroscopic and before-peak rates (``rate``, ``rate_spec``, ``rate_before_peak``)
+with their errors (``_se``) and effective sample sizes (``ess``, ``ess_spec``, ``ess_before_peak``);
+``n_identified`` and ``top_share``; the three yields per year with their errors; the Δt_disc quantiles
+``dt_q16``, ``dt_q50``, ``dt_q84`` with their errors; ``rate_rel`` and ``rate_before_peak_rel`` with
+their errors. Then the columns added with the spectroscopic before-peak rate, in which each system
+identified before peak is weighted by its efficiency of spectroscopic follow-up:
+``rate_spec_before_peak``, its error and ``ess_spec_before_peak``; ``yield_spec_before_peak_per_year``
+and its error; ``dt_spec_q16``, ``dt_spec_q50``, ``dt_spec_q84``, the Δt_disc quantiles of the
+spectroscopic sample (every identified system weighted by its efficiency), with their errors; and
+``rate_spec_rel`` and ``rate_spec_before_peak_rel`` with their errors. A table written before these
+were added has the other columns, with the same names, in the same places, and for the same samples,
+seed, realisations and chunk size the same values: their bootstraps draw after the others.
 
 Run as ``python -m ztf_iv_forecasts.report``; it writes ``strategy_table.parquet``,
 ``strategy_table.csv`` and ``report_meta.json``. The command checks its arguments and the reduced
@@ -82,17 +98,27 @@ MIN_FAINT_MARGIN_MAG = MIN_MARGIN_MAG
 # How much deeper (mag) the current deepest depth (conditions.DEEPEST_DEPTH) may be than the depth a
 # magnification-bounded table records before the class is refused: rounding only.
 DEPTH_TOLERANCE_MAG = 1e-9
-_LEAD_TIME_ARRAYS = ("dt_values", "dt_weights", "dt_groups")
-# The rates compared with the reference strategy's, and the columns of their ratios.
+_LEAD_TIME_ARRAYS = ("dt_values", "dt_weights", "dt_groups", "dt_eps")
+# The rates compared with the reference strategy's, and the columns of their ratios: the two the table had
+# before the spectroscopic before-peak rate was added, and the two added with it.
 _RATIOS = {"rate": "rate_rel", "rate_before_peak": "rate_before_peak_rel"}
+_ADDED_RATIOS = {"rate_spec": "rate_spec_rel", "rate_spec_before_peak": "rate_spec_before_peak_rel"}
 _RESULT_COLUMNS = [f.name for f in fields(StrategyResult) if f.name not in _LEAD_TIME_ARRAYS]
-COLUMNS = ["slice"] + _RESULT_COLUMNS + [column for rel in _RATIOS.values() for column in (rel, f"{rel}_se")]
-_RATES = ("rate", "rate_spec", "rate_before_peak")
-_ESS = {"rate": "ess", "rate_spec": "ess_spec", "rate_before_peak": "ess_before_peak"}
-_YIELDS = ("yield_per_year", "yield_spec_per_year", "yield_before_peak_per_year")
+# The fields of a result added with the spectroscopic before-peak rate, the last of StrategyResult's scalar
+# fields. Their columns, and those of the ratios added with them, follow every column the table had before,
+# so that those keep their places.
+_ADDED_COLUMNS = _RESULT_COLUMNS[_RESULT_COLUMNS.index("rate_spec_before_peak"):]
+COLUMNS = (["slice"] + _RESULT_COLUMNS[:-len(_ADDED_COLUMNS)]
+           + [column for rel in _RATIOS.values() for column in (rel, f"{rel}_se")]
+           + _ADDED_COLUMNS + [column for rel in _ADDED_RATIOS.values() for column in (rel, f"{rel}_se")])
+_RATES = ("rate", "rate_spec", "rate_before_peak", "rate_spec_before_peak")
+_ESS = {"rate": "ess", "rate_spec": "ess_spec", "rate_before_peak": "ess_before_peak",
+        "rate_spec_before_peak": "ess_spec_before_peak"}
+_YIELDS = ("yield_per_year", "yield_spec_per_year", "yield_before_peak_per_year", "yield_spec_before_peak_per_year")
 # The fields of a result that depend on the strategy only, which the row of the classes summed shares.
 _STRATEGY_FIELDS = ("label", "cadence", "exposures", "staggered", "area_deg2", "budget_used", "uses_budget")
 _DT_COLUMNS = tuple(f"dt_q{round(100 * q)}" for q in DT_QUANTILES)  # dt_q16, dt_q50, dt_q84
+_DT_SPEC_COLUMNS = tuple(f"dt_spec_q{round(100 * q)}" for q in DT_QUANTILES)  # dt_spec_q16, dt_spec_q50, dt_spec_q84
 
 
 def _reduced_files(reduced_dir) -> dict[str, list[Path]]:
@@ -208,6 +234,8 @@ def _sum_over_classes(results, kept_counts, rng) -> dict:
     the largest share of the summed rate that a single system carries. `kept_counts` gives each class's
     number of kept systems: a class's ``dt_groups`` are offset by those of the classes before it, so
     that systems of different classes never share a label in the bootstrap of the Δt_disc quantiles.
+    The quantiles of the spectroscopic sample (weights ``dt_weights * dt_eps``) are pooled in the same
+    way, and their bootstrap draws from `rng` after that of the other quantiles.
     """
     row = {name: getattr(results[0], name) for name in _STRATEGY_FIELDS}
     row["sn_class"] = "all"
@@ -229,6 +257,12 @@ def _sum_over_classes(results, kept_counts, rng) -> dict:
     errors = weighted_quantile_errors(values, weights, DT_QUANTILES, rng, groups=groups)
     for name, error in zip(_DT_COLUMNS, errors):
         row[f"{name}_se"] = error
+    spec_weights = np.concatenate([r.dt_weights * r.dt_eps for r in results])
+    for name, q in zip(_DT_SPEC_COLUMNS, DT_QUANTILES):
+        row[name] = weighted_quantile(values, spec_weights, q)
+    errors = weighted_quantile_errors(values, spec_weights, DT_QUANTILES, rng, groups=groups)
+    for name, error in zip(_DT_SPEC_COLUMNS, errors):
+        row[f"{name}_se"] = error
     return row
 
 
@@ -243,13 +277,18 @@ def _sum_rng(seed) -> np.random.Generator:
 
 
 def _contributions(result, n_kept) -> dict[str, np.ndarray]:
-    """Each kept system's contribution to the identification and the before-peak rate of `result`, over
-    SR_PER_1000_DEG2: its weight times its probability, over the class's number of systems."""
+    """Each kept system's contribution to the identification, before-peak, spectroscopic and spectroscopic
+    before-peak rates of `result`, over SR_PER_1000_DEG2: its weight times its probability (times its
+    spectroscopic efficiency for the last two), over the class's number of systems."""
     before_peak = result.dt_values > 0
+    spec_weights = result.dt_weights * result.dt_eps
     return {
         "rate": np.bincount(result.dt_groups, weights=result.dt_weights, minlength=n_kept),
         "rate_before_peak": np.bincount(result.dt_groups[before_peak], weights=result.dt_weights[before_peak],
                                         minlength=n_kept),
+        "rate_spec": np.bincount(result.dt_groups, weights=spec_weights, minlength=n_kept),
+        "rate_spec_before_peak": np.bincount(result.dt_groups[before_peak], weights=spec_weights[before_peak],
+                                             minlength=n_kept),
     }
 
 
@@ -262,7 +301,7 @@ def _rows(results, reference, seed, kept_counts, n_totals) -> list[dict]:
     rows = [_row(result) for result in results]
     rows.append(_sum_over_classes(results, kept_counts, _sum_rng(seed)))
     contributions = [_contributions(result, n_kept) for result, n_kept in zip(results, kept_counts)]
-    for name, rel in _RATIOS.items():
+    for name, rel in (_RATIOS | _ADDED_RATIOS).items():
         alphas, betas = [c[name] for c in contributions], [c[name] for c in reference]
         for k, row in enumerate(rows[:-1]):
             row[rel], row[f"{rel}_se"] = paired_ratio(alphas[k:k + 1], betas[k:k + 1], n_totals[k:k + 1])
@@ -292,10 +331,11 @@ def build_table(samples, slices, *, seed, n_realisations=4, num_jobs=1, class_ma
     class to the ``mag_shift`` of ``evaluate_strategy``.
 
     The reference strategy (``strategies.REFERENCE``) is evaluated first, whether or not it is in
-    `slices` (it has rows only if it is): every row gets ``rate_rel`` and ``rate_before_peak_rel``,
-    the ratios of its identification and before-peak rates per area to the reference's for the same
-    classes, and their paired errors over systems (``_se``), which use that both strategies see the
-    same systems. The reference's own rows have ratio 1 and error 0; all four are NaN where the
+    `slices` (it has rows only if it is): every row gets ``rate_rel``, ``rate_before_peak_rel``,
+    ``rate_spec_rel`` and ``rate_spec_before_peak_rel``, the ratios of its identification, before-peak,
+    spectroscopic and spectroscopic before-peak rates per area to the reference's for the same classes,
+    and their paired errors over systems (``_se``), which use that both strategies see the same
+    systems. The reference's own rows have ratio 1 and error 0; a ratio and its error are NaN where the
     reference's rate is 0.
 
     `chunk_size` is that of ``evaluate_strategy``; it fixes the order of the random draws. `cuts` are

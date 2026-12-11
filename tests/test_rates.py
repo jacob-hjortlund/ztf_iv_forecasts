@@ -268,7 +268,8 @@ def _replay(sample, strategy, rng, n_realisations, mag_shift, chunk_size, cuts):
     offsets = (0, 1, 2) if strategy.staggered else (0, 0, 0)
     n_kept, n_nights = sample.flux.shape[:2]
     identified, spectroscopic, before_peak = np.zeros(n_kept), np.zeros(n_kept), np.zeros(n_kept)
-    dt, dt_weight = [], []
+    spec_before_peak = np.zeros(n_kept)
+    dt, dt_weight, dt_eps = [], [], []
     for start in range(0, n_kept, chunk_size):
         systems = range(start, min(start + chunk_size, n_kept))
         for _ in range(n_realisations):
@@ -284,13 +285,17 @@ def _replay(sample, strategy, rng, n_realisations, mag_shift, chunk_size, cuts):
                     flux[unseen, k] = sigma[unseen, k] = np.nan
                 t_identify, m_peak = identify_one(nights[:, None] + fraction, flux, sigma, sample.distmod_lens[i], cuts)
                 if np.isfinite(t_identify):
+                    eps = 1.0 / (1.0 + np.exp(4.5 * (m_peak - 19.5)))
                     identified[i] += 1
-                    spectroscopic[i] += 1.0 / (1.0 + np.exp(4.5 * (m_peak - 19.5)))
+                    spectroscopic[i] += eps
                     before_peak[i] += sample.t_peak[i] - t_identify > 0
+                    spec_before_peak[i] += eps if sample.t_peak[i] - t_identify > 0 else 0.0
                     dt.append(sample.t_peak[i] - t_identify)
                     dt_weight.append(sample.weight[i])
+                    dt_eps.append(eps)
     out, n = {}, sample.n_total
-    for name, count in (("rate", identified), ("rate_spec", spectroscopic), ("rate_before_peak", before_peak)):
+    for name, count in (("rate", identified), ("rate_spec", spectroscopic), ("rate_before_peak", before_peak),
+                        ("rate_spec_before_peak", spec_before_peak)):
         x = _padded(sample.weight * count / n_realisations, n)
         out[name], out[f"{name}_se"] = SR_PER_1000_DEG2 * x.mean(), SR_PER_1000_DEG2 * x.std(ddof=1) / np.sqrt(n)
         out[name.replace("rate", "ess")] = x.sum() ** 2 / (x**2).sum()
@@ -301,6 +306,8 @@ def _replay(sample, strategy, rng, n_realisations, mag_shift, chunk_size, cuts):
     out["n_identified"], out["top_share"] = int((identified > 0).sum()), x.max() / x.sum()
     for q in (16, 50, 84):
         out[f"dt_q{q}"] = np.quantile(dt, q / 100, weights=dt_weight, method="inverted_cdf")
+        out[f"dt_spec_q{q}"] = np.quantile(dt, q / 100, weights=np.multiply(dt_weight, dt_eps), method="inverted_cdf")
+    out["dt_eps"] = np.array(dt_eps)
     out["partly"] = int(((identified > 0) & (identified < n_realisations)).sum())
     return out
 
@@ -333,6 +340,72 @@ def test_evaluate_strategy_agrees_with_a_brute_force_replay_on_the_reference_ide
         want = _replay(sample, strategy, np.random.default_rng(seed), n_realisations, shift, chunk, cuts)
         assert want["n_identified"] >= 10 and want["partly"] >= 2      # the case is not trivial
         assert 0.05 < want["rate_spec"] / want["rate"] < 0.95
+        assert 0.0 < want["rate_spec_before_peak"] < min(want["rate_spec"], want["rate_before_peak"])
+        assert want["dt_spec_q50"] != want["dt_q50"] or want["dt_spec_q84"] != want["dt_q84"]
         for name, value in want.items():
             if name != "partly":
                 assert getattr(got, name) == pytest.approx(value, rel=1e-9, abs=1e-12), name
+
+
+# The spectroscopic before-peak rate and the lead times of the spectroscopic sample.
+
+
+def test_the_spectroscopic_before_peak_rate_weights_each_entry_identified_before_peak_by_its_efficiency(monkeypatch):
+    # Identified on night 5.30: a bright system after its peak, a faint and heavy one 9.7 days before it (its small
+    # efficiency moves the spectroscopic sample's median to the next), one 4.7 days before, one too faint, one not kept.
+    s = _sample(_row(1.0, 19.0, 30, t_peak_offset=3.0), _row(3.0, 20.2, 30, t_peak_offset=15.0),
+                _row(1.0, 19.4, 30, t_peak_offset=10.0), _row(3.0, 27.0, 30), _row(5.0, 15.0, 0, kept=False))
+    calls = []
+
+    def spy(values, weights, qs, rng, n_boot=100, groups=None):
+        before = rng.bit_generator.state
+        errors = weighted_quantile_errors(values, weights, qs, rng, n_boot, groups)
+        calls.append({"weights": weights, "groups": groups, "before": before, "after": rng.bit_generator.state})
+        return errors
+
+    monkeypatch.setattr("ztf_iv_forecasts.rates.weighted_quantile_errors", spy)
+    r = evaluate_strategy(s, NIGHTLY, np.random.default_rng(7), n_realisations=4)
+    n_kept, n_total = s.flux.shape[0], s.n_total
+    assert len(r.dt_eps) == len(r.dt_values) == 12 and r.dt_eps.dtype == float
+    assert ((r.dt_eps > 0.0) & (r.dt_eps <= 1.0)).all() and np.ptp(r.dt_eps) > 0.5
+    before_peak = r.dt_values > 0
+    assert 0.0 < before_peak.mean() < 1.0
+    # The rate, its error and its effective sample size from each system's x = weight * (sum of eps before peak) / R.
+    x = np.bincount(r.dt_groups[before_peak], weights=(r.dt_weights * r.dt_eps)[before_peak] * n_total,
+                    minlength=n_kept)
+    x = _padded(x, n_total)
+    assert r.rate_spec_before_peak == pytest.approx(SR_PER_1000_DEG2 * x.mean(), rel=1e-12)
+    assert r.rate_spec_before_peak_se == pytest.approx(SR_PER_1000_DEG2 * x.std(ddof=1) / np.sqrt(n_total), rel=1e-12)
+    assert r.ess_spec_before_peak == pytest.approx(x.sum() ** 2 / (x**2).sum(), rel=1e-12)
+    assert SR_PER_1000_DEG2 * (r.dt_weights * r.dt_eps).sum() == pytest.approx(r.rate_spec, rel=1e-12)
+    assert 0.0 < r.rate_spec_before_peak < min(r.rate_spec, r.rate_before_peak)
+    assert r.yield_spec_before_peak_per_year == pytest.approx(r.rate_spec_before_peak * 5.0)
+    assert r.yield_spec_before_peak_per_year_se == pytest.approx(r.rate_spec_before_peak_se * 5.0)
+    # The quantiles of the spectroscopic sample: the lead times weighted by weight times efficiency.
+    spec_weights = r.dt_weights * r.dt_eps
+    for q, name in ((0.16, "dt_spec_q16"), (0.5, "dt_spec_q50"), (0.84, "dt_spec_q84")):
+        assert getattr(r, name) == weighted_quantile(r.dt_values, spec_weights, q)
+    assert r.dt_spec_q50 == pytest.approx(4.70, abs=1e-6) and r.dt_q50 == pytest.approx(9.70, abs=1e-6)
+    # Their bootstrap over systems, drawn from the generator after the bootstrap of the lead times of every entry.
+    lead, spec = calls
+    np.testing.assert_array_equal(lead["weights"], r.dt_weights)
+    np.testing.assert_array_equal(spec["weights"], spec_weights)
+    np.testing.assert_array_equal(spec["groups"], r.dt_groups)
+    assert spec["before"] == lead["after"] != lead["before"]
+    rng = np.random.default_rng()
+    rng.bit_generator.state = spec["before"]
+    expected = weighted_quantile_errors(r.dt_values, spec_weights, (0.16, 0.5, 0.84), rng, groups=r.dt_groups)
+    assert [r.dt_spec_q16_se, r.dt_spec_q50_se, r.dt_spec_q84_se] == expected
+    assert np.isfinite(expected).all() and expected[1] > 0.0
+
+
+def test_the_spectroscopic_before_peak_rate_without_a_yield_or_an_identification():
+    s = _sample(_row(2.0, 19.2, 40), _row(1.0, 15.0, 0, kept=False))
+    sparse = evaluate_strategy(s, Strategy((4, 4, 4), (1, 1, 1), False), np.random.default_rng(4))
+    assert sparse.rate_spec_before_peak > 0.0 and not sparse.uses_budget
+    assert np.isnan([sparse.yield_spec_before_peak_per_year, sparse.yield_spec_before_peak_per_year_se]).all()
+    none = evaluate_strategy(s, NIGHTLY, np.random.default_rng(0), mag_shift=30.0)
+    assert (none.rate_spec_before_peak, none.rate_spec_before_peak_se, none.ess_spec_before_peak) == (0.0, 0.0, 0.0)
+    assert np.isnan([none.dt_spec_q16, none.dt_spec_q50, none.dt_spec_q84, none.dt_spec_q16_se, none.dt_spec_q50_se,
+                     none.dt_spec_q84_se]).all()
+    assert len(none.dt_eps) == 0 and none.dt_eps.dtype == float
