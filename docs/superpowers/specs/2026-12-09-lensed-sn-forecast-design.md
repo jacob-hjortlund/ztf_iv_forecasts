@@ -861,3 +861,35 @@ with the magnification-bounded sampling of part C by default (`build_setup` and 
 sampling, which gives the rate of all lensed systems and the other quantities that a bounded sample
 cannot estimate. These changes were made without a test run and without a review, on the author's
 instruction.
+
+### Addition of 2026-12-11 **(author)**
+
+The author asked on 11 December 2026 for a second set of figures in which every rate includes the
+efficiency of spectroscopic follow-up (`identify.eps_spec`, 1 / (1 + exp(4.5 (m − 19.5))) at the
+observed peak magnitude m) and the lead time is that of the same sample, and for the two panels of the
+area-against-depth figure to share their y axis. The author chose new columns in the report table, and
+reruns the report.
+
+- **The spectroscopic before-peak rate.** `rate_spec_before_peak` is the rate of the systems identified
+  before peak, each identified system and realisation weighted by its spectroscopic efficiency, with its
+  Monte Carlo error, its effective sample size `ess_spec_before_peak` and its yield
+  `yield_spec_before_peak_per_year`, computed and summed over the classes as the other rates are.
+- **The lead time of the spectroscopic sample.** `dt_spec_q16`, `dt_spec_q50` and `dt_spec_q84` are the
+  quantiles of Δt_disc with each entry weighted by its weight times its spectroscopic efficiency, with
+  errors from a bootstrap over systems, pooled over the classes as the other quantiles are.
+- **The ratios.** `rate_spec_rel` and `rate_spec_before_peak_rel` give the spectroscopic and the
+  spectroscopic before-peak rates relative to the reference strategy, with paired errors, as
+  `rate_rel` and `rate_before_peak_rel` do.
+- **The columns before them are unchanged (implementation).** The new columns follow all the others,
+  which keep their names, places and, for the same samples, seed, realisations and chunk size, their
+  values bit for bit: the new bootstraps draw from each generator after the existing ones. A test
+  reproduces a table recorded at commit 6d29f97.
+- **The second set of figures.** The figures command also writes `common_cadence_spec.pdf`,
+  `filter_importance_spec.pdf` and `area_depth_spec.pdf` (with `_<class>` before `.pdf` for a class other
+  than `all`): the three figures with the spectroscopic rates, yields, before-peak ratio and lead times
+  in place of the current ones. Their titles, axis labels and legends say so, and the note under each
+  gives the efficiency, with the defaults of `identify.Cuts` **(implementation)**, and the reference
+  strategy's effective sample sizes of the two spectroscopic rates. A table from before the new columns
+  gives the current figures only, with a printed line saying so.
+- **The shared y axis.** The two panels of the area-against-depth figure share one y axis, up to the
+  larger of their two upper limits, and both keep their tick labels, in both sets of figures.

@@ -425,7 +425,24 @@ The script writes
 slice, strategy and class, and for the classes summed), `report_meta.json` (the arguments, the
 files and seeds read per class, the reductions' commits, each class's `run_settings`, the bounds of
 the bounded classes and their checks, and this repository's commit) and
-`figures/`, the three figures for the classes summed and for SN Ia. The post-processing needs
+`figures/`, for the classes summed and for SN Ia: the three figures (`common_cadence.pdf`,
+`filter_importance.pdf` and `area_depth.pdf`, with `_Ia` before `.pdf` for SN Ia; the two panels of
+`area_depth` share one y axis) and the spectroscopic set of the same three (`common_cadence_spec.pdf`,
+`filter_importance_spec.pdf` and `area_depth_spec.pdf`, and `common_cadence_spec_Ia.pdf` and so on),
+in which every rate, yield and ratio includes the efficiency of spectroscopic follow-up,
+1 / (1 + exp(4.5 (m − 19.5))) at the observed peak magnitude m, and the lead times are those of the
+same sample. The table's columns are listed in the docstring of `report.py`. Besides the
+identification, spectroscopic and before-peak rates, their yields, the lead-time quantiles and the
+ratios `rate_rel` and `rate_before_peak_rel` to the reference strategy, it has the spectroscopic
+before-peak rate `rate_spec_before_peak` (each system identified before peak weighted by its
+efficiency) with its error, `ess_spec_before_peak` and `yield_spec_before_peak_per_year`, the
+lead-time quantiles of the spectroscopic sample `dt_spec_q16`, `dt_spec_q50` and `dt_spec_q84` with
+their errors, and the ratios `rate_spec_rel` and `rate_spec_before_peak_rel` with their paired
+errors. These come after all the other columns, which keep their names, their places and, for the
+same reduced tables and options, their values, so a new table can be compared column by column with
+one written before them. From a table written before them the figures command writes the three
+figures only, and prints a line saying that the table predates the spectroscopic columns. The
+post-processing needs
 numpy, pandas, pyarrow, matplotlib and astropy, but neither torch nor caustics. The report holds
 every class's light curves for the whole run, about 10 GB for a million systems per class at the
 pilot's kept fractions, plus about 70 MB per thread; at that size the four slices take about 2.5
